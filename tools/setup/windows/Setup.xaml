@@ -1,0 +1,120 @@
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Lan Mouse Setup" Width="440" Height="460" ResizeMode="CanMinimize"
+        WindowStartupLocation="CenterScreen" FontSize="14" UseLayoutRounding="True"
+        Background="{DynamicResource {x:Static SystemColors.WindowBrushKey}}">
+  <Window.Resources>
+    <Style TargetType="Button">
+      <Setter Property="Padding" Value="14,5"/>
+    </Style>
+    <Style TargetType="TextBlock">
+      <Setter Property="TextWrapping" Value="Wrap"/>
+    </Style>
+    <Style x:Key="Title" TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}">
+      <Setter Property="FontSize" Value="18"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+    </Style>
+    <Style x:Key="Hint" TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}">
+      <Setter Property="FontSize" Value="12"/>
+      <Setter Property="Foreground" Value="{DynamicResource {x:Static SystemColors.GrayTextBrushKey}}"/>
+    </Style>
+    <!-- possible place of the other device next to this one -->
+    <Style x:Key="Side" TargetType="RadioButton">
+      <Setter Property="Width" Value="114"/>
+      <Setter Property="Height" Value="50"/>
+      <Setter Property="Margin" Value="3"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="RadioButton">
+            <Border x:Name="Box" CornerRadius="4" Padding="6,0" BorderThickness="1"
+                    BorderBrush="Transparent"
+                    Background="{DynamicResource {x:Static SystemColors.ControlBrushKey}}">
+              <TextBlock x:Name="Text" Text="{TemplateBinding Content}" TextAlignment="Center"
+                         TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="Box" Property="BorderBrush" Value="{DynamicResource {x:Static SystemColors.HighlightBrushKey}}"/>
+              </Trigger>
+              <Trigger Property="IsChecked" Value="True">
+                <Setter TargetName="Box" Property="Background" Value="{DynamicResource {x:Static SystemColors.HighlightBrushKey}}"/>
+                <Setter TargetName="Text" Property="Foreground" Value="{DynamicResource {x:Static SystemColors.HighlightTextBrushKey}}"/>
+              </Trigger>
+              <Trigger Property="IsEnabled" Value="False">
+                <Setter TargetName="Box" Property="Opacity" Value="0.5"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+  </Window.Resources>
+
+  <DockPanel Margin="20">
+    <TextBlock x:Name="Message" DockPanel.Dock="Top" Margin="0,0,0,12" FontWeight="SemiBold"
+               AutomationProperties.LiveSetting="Assertive" Visibility="Collapsed"/>
+    <Grid>
+      <StackPanel x:Name="PortInUsePage" VerticalAlignment="Center" Visibility="Collapsed">
+        <TextBlock x:Name="PortInUseText" TextAlignment="Center" Margin="0,0,0,12"/>
+        <Button x:Name="PortInUseRetry" IsDefault="True" HorizontalAlignment="Center"/>
+      </StackPanel>
+
+      <DockPanel x:Name="FindPage" Visibility="Collapsed">
+        <TextBlock x:Name="FindTitle" DockPanel.Dock="Top" Style="{StaticResource Title}"/>
+        <DockPanel DockPanel.Dock="Bottom">
+          <Button x:Name="FindCancel" DockPanel.Dock="Right" IsCancel="True" Margin="12,0,0,0" VerticalAlignment="Bottom"/>
+          <StackPanel>
+            <TextBlock x:Name="AddressHint" Style="{StaticResource Hint}" Margin="0,0,0,4"/>
+            <DockPanel>
+              <Button x:Name="AddressFind" DockPanel.Dock="Right" Margin="6,0,0,0"/>
+              <TextBox x:Name="Address" VerticalContentAlignment="Center" Padding="4,2"/>
+            </DockPanel>
+          </StackPanel>
+        </DockPanel>
+        <Grid Margin="0,12">
+          <StackPanel x:Name="Searching" VerticalAlignment="Center">
+            <ProgressBar IsIndeterminate="True" Width="160" Height="4"/>
+            <TextBlock x:Name="SearchingText" TextAlignment="Center" Margin="0,12,0,0"/>
+          </StackPanel>
+          <ScrollViewer VerticalScrollBarVisibility="Auto">
+            <StackPanel x:Name="Devices"/>
+          </ScrollViewer>
+        </Grid>
+      </DockPanel>
+
+      <DockPanel x:Name="CodePage" Visibility="Collapsed">
+        <TextBlock x:Name="CodeQuestion" DockPanel.Dock="Top" TextAlignment="Center" FontWeight="SemiBold"/>
+        <TextBlock x:Name="Code" DockPanel.Dock="Top" TextAlignment="Center" FontSize="38" FontWeight="SemiBold" Margin="0,4"/>
+        <DockPanel DockPanel.Dock="Bottom" LastChildFill="False">
+          <Button x:Name="CodeNo" IsCancel="True"/>
+          <Button x:Name="CodeYes" DockPanel.Dock="Right" IsDefault="True"/>
+        </DockPanel>
+        <TextBlock x:Name="CodeSide" DockPanel.Dock="Top" TextAlignment="Center" Margin="0,0,0,6"/>
+        <ContentControl x:Name="CodePicker" VerticalAlignment="Top" HorizontalAlignment="Center"/>
+      </DockPanel>
+
+      <StackPanel x:Name="WaitPage" VerticalAlignment="Center" Visibility="Collapsed">
+        <ProgressBar IsIndeterminate="True" Width="160" Height="4"/>
+        <TextBlock x:Name="WaitText" TextAlignment="Center" Margin="0,12"/>
+        <Button x:Name="WaitCancel" IsCancel="True" HorizontalAlignment="Center"/>
+      </StackPanel>
+
+      <DockPanel x:Name="SettingsPage" Visibility="Collapsed">
+        <TextBlock x:Name="Status" DockPanel.Dock="Top" FontWeight="SemiBold" Margin="0,0,0,12"/>
+        <DockPanel DockPanel.Dock="Bottom" LastChildFill="False">
+          <Button x:Name="Remove"/>
+          <Button x:Name="ConnectOther" DockPanel.Dock="Right"/>
+          <Button x:Name="Update" DockPanel.Dock="Right" Margin="0,0,8,0"/>
+        </DockPanel>
+        <StackPanel x:Name="Options">
+          <StackPanel x:Name="SideOptions">
+            <ContentControl x:Name="SettingsPicker" HorizontalAlignment="Center"/>
+            <TextBlock x:Name="SideHint" Style="{StaticResource Hint}" Margin="0,8,0,0"/>
+          </StackPanel>
+          <CheckBox x:Name="Clipboard" Margin="0,12,0,0" VerticalContentAlignment="Center"/>
+          <CheckBox x:Name="FakerInput" Margin="0,8,0,0" VerticalContentAlignment="Center"/>
+        </StackPanel>
+      </DockPanel>
+    </Grid>
+  </DockPanel>
+</Window>

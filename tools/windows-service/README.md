@@ -6,7 +6,7 @@ The LocalSystem service launches one SYSTEM daemon in the active console session
 
 `Deploy.ps1 -Action Install -SourcePath <candidate.exe> -ExpectedSha256 <digest>` installs to `C:\Program Files\Lan Mouse UAC`. It preserves the existing `LanMouse-Interactive` task as rollback and restores it automatically if startup checks fail. `-Action Rollback` stops the service, changes it to manual startup and starts the original task. The clipboard task is unchanged. No UAC policy is modified.
 
-For a machine without a previous Lan Mouse installation use [`install-windows.ps1`](../install/install-windows.ps1), which installs the same service. Run it again to update such an installation: `Deploy.ps1` needs the `LanMouse-Interactive` task.
+For a machine without a previous Lan Mouse installation use the [setup window](../setup/windows) or [`install-windows.ps1`](../install/install-windows.ps1), which install the same service. Use them again to update such an installation: `Deploy.ps1` needs the `LanMouse-Interactive` task.
 
 Installation requires an elevated shell. On a machine with a Restricted PowerShell execution policy, send the reviewed script text through `-EncodedCommand`; do not change the execution policy. Keep a working SSH connection during installation and UAC verification. Ctrl+Alt+Del generation is not implemented. Login/unlock and reboot require separate interactive verification; the service architecture alone does not establish that they work.
 

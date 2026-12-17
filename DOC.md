@@ -88,6 +88,14 @@ Every 500 ms the connecting side sends either its new clipboard content or a pol
 
 The Windows service reads `clipboard` from its own configuration and runs the connecting side in a separate process with the privileges of the logged-in user. This process uses the certificate in `%LOCALAPPDATA%\lan-mouse`, which must be the one the other device has authorized, and logs to `clipboard.log` in the same directory. The service does not support `clipboard = "listen"`.
 
+### Pairing
+
+The setup windows in `tools/setup` run `lan-mouse pair`, which finds the other device and exchanges the certificate fingerprints. Afterwards they pass the result to the install script, which changes the configuration with `lan-mouse configure`.
+
+Windows sends a UDP broadcast to port 4243 every second and the Mac answers it. Windows also opens the TLS 1.3 connection to the same TCP port, if necessary because the Mac asked for it in its answer, so that Windows needs no firewall rule for pairing. Pairing is only possible while both windows are open.
+
+At this point both sides accept any certificate. The six digit code shows whether somebody relays the connection: it is a hash of both certificate fingerprints and of one random number from each side. The connecting side first sends only a hash of its number, so nobody can search for numbers that result in equal codes. Nothing is saved before both users have confirmed the code. Beacons are not authenticated, so only addresses that the other device also sent over this connection are saved.
+
 ### macOS display sleep
 
 Display sleep releases remote input and held keys. After wake, a previously captured pointer returns to the main Mac display, with refreshed display bounds. `CaptureEvent::End` reports a backend release to the service; it does not change the network protocol.

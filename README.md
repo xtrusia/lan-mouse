@@ -141,14 +141,26 @@ dnf install lan-mouse
 <details>
     <summary>MacOS and Windows with clipboard sharing (this fork)</summary>
 
-The [prerelease](https://github.com/xtrusia/lan-mouse/releases/tag/integrated-0.11.0-1) has headless builds for Apple Silicon and Windows x64, and one install script for each system. The scripts connect one Mac and one Windows device, enable [clipboard sharing](#clipboard-sharing-macos-and-windows) and start Lan Mouse automatically.
+The [prerelease](https://github.com/xtrusia/lan-mouse/releases/tag/integrated-0.11.0-2) has a setup window for Apple Silicon Macs and one for Windows x64. They connect one Mac and one Windows device, enable [clipboard sharing](#clipboard-sharing-macos-and-windows) and start Lan Mouse automatically.
 
-Run the script on both devices. It shows the address and the certificate fingerprint of the device and then asks for those of the other one, so keep both windows open.
+1. Download and open `lan-mouse-setup-macos-arm64.zip` on the Mac and `lan-mouse-setup-windows-x86_64.exe` on Windows. Both are not signed by a registered developer: on the Mac choose "Open Anyway" under System Settings > Privacy & Security, on Windows "More info" and "Run anyway".
+2. Allow local network access when macOS asks. The devices find each other while both windows are open. If they do not, enter the address shown on the Mac in the Windows window.
+3. Connect from either device, compare the number on both screens, choose the position of the other device and confirm on both.
+4. Enable `lan-mouse` under Privacy & Security > Accessibility when the window on the Mac asks for it.
+
+Open the window again to see whether the devices are connected, to change the settings, to update, or to remove Lan Mouse. A new connection replaces the previous one and keeps all other settings.
+
+- MacOS: the program runs as the LaunchAgent `local.lan-mouse-daemon`.
+- Windows: the program runs as the [service](tools/windows-service/README.md) `lan-mouse`, which also controls UAC prompts, and reads `C:\ProgramData\lan-mouse\config.toml`. The firewall accepts input only from the address of the other device. If the FakerInput driver is installed, input is sent through it.
+
+#### Without the setup windows
+
+The windows use one install script for each system, which also work in a terminal. Without options they show the address and the certificate fingerprint of the device and then ask for those of the other one, so keep both terminals open.
 
 MacOS:
 ```sh
 mkdir -p ~/Downloads/lan-mouse && cd ~/Downloads/lan-mouse
-url=https://github.com/xtrusia/lan-mouse/releases/download/integrated-0.11.0-1
+url=https://github.com/xtrusia/lan-mouse/releases/download/integrated-0.11.0-2
 curl -fLO $url/lan-mouse-macos-arm64.tar.gz -fLO $url/install-macos.sh
 tar -xzf lan-mouse-macos-arm64.tar.gz
 bash install-macos.sh
@@ -157,7 +169,7 @@ bash install-macos.sh
 Windows, in a PowerShell window opened with "Run as administrator":
 ```powershell
 $ProgressPreference = 'SilentlyContinue'
-$url = 'https://github.com/xtrusia/lan-mouse/releases/download/integrated-0.11.0-1'
+$url = 'https://github.com/xtrusia/lan-mouse/releases/download/integrated-0.11.0-2'
 mkdir -Force "$HOME\Downloads\lan-mouse" | Set-Location
 iwr -UseBasicParsing "$url/lan-mouse-windows-x86_64.zip" -OutFile lan-mouse.zip
 iwr -UseBasicParsing "$url/install-windows.ps1" -OutFile install-windows.ps1
@@ -165,10 +177,7 @@ Expand-Archive -Force lan-mouse.zip .
 powershell -ExecutionPolicy Bypass -File .\install-windows.ps1
 ```
 
-- MacOS: the script waits until `lan-mouse` is enabled under Privacy & Security > Accessibility. Also allow local network access and incoming connections when macOS asks. The program runs as the LaunchAgent `local.lan-mouse-daemon`.
-- Windows: the program runs as the [service](tools/windows-service/README.md) `lan-mouse`, which also controls UAC prompts, and reads `C:\ProgramData\lan-mouse\config.toml`. The firewall accepts input only from the address of the other device.
-- Run the script again to update the program or to change the other device. Entering a device replaces the whole configuration and keeps a copy of the previous one, so add further settings such as `emulation_backend = "windows-fakerinput"` again afterwards.
-- `install-macos.sh --uninstall` and `install-windows.ps1 -Uninstall` remove the program. Configuration, certificate and the Windows firewall rule stay for a later installation.
+Run the script again to update the program or to change a setting, for example `install-macos.sh --position left` or `install-windows.ps1 -Clipboard false`. `install-macos.sh --uninstall` and `install-windows.ps1 -Uninstall` remove the program and keep configuration and certificate for a later installation.
 </details>
 
 
