@@ -139,6 +139,40 @@ dnf install lan-mouse
 
 
 <details>
+    <summary>MacOS and Windows with clipboard sharing (this fork)</summary>
+
+The [prerelease](https://github.com/xtrusia/lan-mouse/releases/tag/integrated-0.11.0-1) has headless builds for Apple Silicon and Windows x64, and one install script for each system. The scripts connect one Mac and one Windows device, enable [clipboard sharing](#clipboard-sharing-macos-and-windows) and start Lan Mouse automatically.
+
+Run the script on both devices. It shows the address and the certificate fingerprint of the device and then asks for those of the other one, so keep both windows open.
+
+MacOS:
+```sh
+mkdir -p ~/Downloads/lan-mouse && cd ~/Downloads/lan-mouse
+url=https://github.com/xtrusia/lan-mouse/releases/download/integrated-0.11.0-1
+curl -fLO $url/lan-mouse-macos-arm64.tar.gz -fLO $url/install-macos.sh
+tar -xzf lan-mouse-macos-arm64.tar.gz
+bash install-macos.sh
+```
+
+Windows, in a PowerShell window opened with "Run as administrator":
+```powershell
+$ProgressPreference = 'SilentlyContinue'
+$url = 'https://github.com/xtrusia/lan-mouse/releases/download/integrated-0.11.0-1'
+mkdir -Force "$HOME\Downloads\lan-mouse" | Set-Location
+iwr -UseBasicParsing "$url/lan-mouse-windows-x86_64.zip" -OutFile lan-mouse.zip
+iwr -UseBasicParsing "$url/install-windows.ps1" -OutFile install-windows.ps1
+Expand-Archive -Force lan-mouse.zip .
+powershell -ExecutionPolicy Bypass -File .\install-windows.ps1
+```
+
+- MacOS: the script waits until `lan-mouse` is enabled under Privacy & Security > Accessibility. Also allow local network access and incoming connections when macOS asks. The program runs as the LaunchAgent `local.lan-mouse-daemon`.
+- Windows: the program runs as the [service](tools/windows-service/README.md) `lan-mouse`, which also controls UAC prompts, and reads `C:\ProgramData\lan-mouse\config.toml`. The firewall accepts input only from the address of the other device.
+- Run the script again to update the program or to change the other device. Entering a device replaces the configuration and keeps a copy of the previous one.
+- `install-macos.sh --uninstall` and `install-windows.ps1 -Uninstall` remove the program. Configuration, certificate and the Windows firewall rule stay for a later installation.
+</details>
+
+
+<details>
     <summary>Manual Installation</summary>
 
 First make sure to [install the necessary dependencies](#installing-dependencies-for-development--compiling-from-source).
