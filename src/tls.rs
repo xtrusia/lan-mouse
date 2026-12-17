@@ -1,6 +1,12 @@
 //! TLS 1.3 with both peers authenticated by certificate fingerprint.
 
-use std::{io, net::TcpStream, ops::DerefMut, sync::Arc};
+use std::{
+    collections::HashMap,
+    io,
+    net::TcpStream,
+    ops::DerefMut,
+    sync::{Arc, RwLock},
+};
 
 use rustls::{
     CertificateError, ClientConfig, ConnectionCommon, DigitallySignedStruct, DistinguishedName,
@@ -13,32 +19,30 @@ use rustls::{
 };
 use webrtc_dtls::crypto::Certificate;
 
-use super::{AuthorizedKeys, ClipboardError};
 use crate::crypto;
 
-/// not verified, peers are identified by fingerprint
-pub(super) const SERVER_NAME: &str = "lan-mouse";
+pub(crate) type AuthorizedKeys = Arc<RwLock<HashMap<String, String>>>;
 
-const PROTOCOL: &[u8] = b"lan-mouse-clipboard/1";
+/// not verified, peers are identified by fingerprint
+pub(crate) const SERVER_NAME: &str = "lan-mouse";
 
 #[derive(Debug)]
 struct FingerprintVerifier {
-    authorized: AuthorizedKeys,
+    /// `None` accepts every certificate, the caller has to check its fingerprint
+    authorized: Option<AuthorizedKeys>,
     provider: Arc<CryptoProvider>,
 }
 
 impl FingerprintVerifier {
     fn check(&self, cert: &CertificateDer<'_>) -> Result<(), Error> {
+        let Some(authorized) = &self.authorized else {
+            return Ok(());
+        };
         let fingerprint = crypto::generate_fingerprint(cert);
-        if self
-            .authorized
-            .read()
-            .expect("lock")
-            .contains_key(&fingerprint)
-        {
+        if authorized.read().expect("lock").contains_key(&fingerprint) {
             Ok(())
         } else {
-            log::warn!("clipboard: rejected unauthorized certificate {fingerprint}");
+            log::warn!("rejected unauthorized certificate {fingerprint}");
             Err(CertificateError::ApplicationVerificationFailure.into())
         }
     }
@@ -141,7 +145,7 @@ fn identity(cert: &Certificate) -> Identity {
     (cert.certificate.clone(), key.into())
 }
 
-fn verifier(authorized: AuthorizedKeys) -> (Arc<CryptoProvider>, Arc<FingerprintVerifier>) {
+fn verifier(authorized: Option<AuthorizedKeys>) -> (Arc<CryptoProvider>, Arc<FingerprintVerifier>) {
     let provider = Arc::new(ring::default_provider());
     let verifier = FingerprintVerifier {
         authorized,
@@ -150,24 +154,26 @@ fn verifier(authorized: AuthorizedKeys) -> (Arc<CryptoProvider>, Arc<Fingerprint
     (provider, Arc::new(verifier))
 }
 
-pub(super) fn server_config(
+pub(crate) fn server_config(
     cert: &Certificate,
-    authorized: AuthorizedKeys,
-) -> Result<Arc<ServerConfig>, ClipboardError> {
+    authorized: Option<AuthorizedKeys>,
+    protocol: &[u8],
+) -> Result<Arc<ServerConfig>, Error> {
     let (certs, key) = identity(cert);
     let (provider, verifier) = verifier(authorized);
     let mut config = ServerConfig::builder_with_provider(provider)
         .with_protocol_versions(&[&TLS13])?
         .with_client_cert_verifier(verifier)
         .with_single_cert(certs, key)?;
-    config.alpn_protocols = vec![PROTOCOL.to_vec()];
+    config.alpn_protocols = vec![protocol.to_vec()];
     Ok(Arc::new(config))
 }
 
-pub(super) fn client_config(
+pub(crate) fn client_config(
     cert: &Certificate,
-    authorized: AuthorizedKeys,
-) -> Result<Arc<ClientConfig>, ClipboardError> {
+    authorized: Option<AuthorizedKeys>,
+    protocol: &[u8],
+) -> Result<Arc<ClientConfig>, Error> {
     let (certs, key) = identity(cert);
     let (provider, verifier) = verifier(authorized);
     let mut config = ClientConfig::builder_with_provider(provider)
@@ -175,20 +181,23 @@ pub(super) fn client_config(
         .dangerous()
         .with_custom_certificate_verifier(verifier)
         .with_client_auth_cert(certs, key)?;
-    config.alpn_protocols = vec![PROTOCOL.to_vec()];
+    config.alpn_protocols = vec![protocol.to_vec()];
     Ok(Arc::new(config))
 }
 
-pub(super) fn complete_handshake<S: SideData>(
+pub(crate) fn complete_handshake<S: SideData>(
     conn: &mut impl DerefMut<Target = ConnectionCommon<S>>,
     stream: &mut TcpStream,
-) -> Result<(), ClipboardError> {
+    protocol: &[u8],
+) -> io::Result<()> {
     while conn.is_handshaking() {
         conn.complete_io(stream)?;
     }
-    if conn.alpn_protocol() != Some(PROTOCOL) {
-        let e = io::Error::new(io::ErrorKind::InvalidData, "peer is not a clipboard peer");
-        return Err(e.into());
+    if conn.alpn_protocol() != Some(protocol) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "peer uses another protocol",
+        ));
     }
     Ok(())
 }

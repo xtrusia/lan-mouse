@@ -4,7 +4,6 @@
 //! each other by the certificate fingerprints that authorize input sharing.
 
 mod sync;
-mod tls;
 
 #[cfg(target_os = "macos")]
 mod macos;
@@ -12,11 +11,10 @@ mod macos;
 mod windows;
 
 use std::{
-    collections::HashMap,
     io,
     net::{TcpListener, TcpStream, ToSocketAddrs},
     sync::{
-        Arc, RwLock,
+        Arc,
         atomic::{AtomicUsize, Ordering},
     },
     thread,
@@ -26,9 +24,12 @@ use std::{
 use thiserror::Error;
 use webrtc_dtls::crypto::Certificate;
 
-use crate::config::{ClipboardMode, Config};
+use crate::{
+    config::{ClipboardMode, Config},
+    tls::{self, AuthorizedKeys},
+};
 
-type AuthorizedKeys = Arc<RwLock<HashMap<String, String>>>;
+const PROTOCOL: &[u8] = b"lan-mouse-clipboard/1";
 
 const TEXT_LIMIT: usize = 8 * 1024 * 1024;
 const PNG_LIMIT: usize = 16 * 1024 * 1024;
@@ -161,7 +162,7 @@ pub fn run_agent(
     let cert = crate::crypto::load_certificate(config.cert_path())
         .map_err(|e| ClipboardError::Backend(format!("{:?}: {e}", config.cert_path())))?;
     let authorized = args.fingerprints.into_iter().map(|f| (f, String::new()));
-    let authorized = Arc::new(RwLock::new(authorized.collect()));
+    let authorized = Arc::new(std::sync::RwLock::new(authorized.collect()));
     for peer in args.peers {
         let addresses = peer.split(',').map(str::to_owned).collect();
         connect(addresses, &cert, authorized.clone())?;
@@ -173,7 +174,7 @@ pub fn run_agent(
 
 /// Accept clipboard connections from authorized peers.
 fn listen(port: u16, cert: &Certificate, authorized: AuthorizedKeys) -> Result<(), ClipboardError> {
-    let tls = tls::server_config(cert, authorized)?;
+    let tls = tls::server_config(cert, Some(authorized), PROTOCOL)?;
     let listener = TcpListener::bind(("0.0.0.0", port))?;
     log::info!("clipboard: listening on tcp port {port}");
     let connections = Arc::new(AtomicUsize::new(0));
@@ -207,7 +208,7 @@ fn serve_stream(stream: TcpStream, tls: Arc<rustls::ServerConfig>) -> Result<(),
     let peer = stream.peer_addr()?;
     configure(&stream)?;
     let mut stream = rustls::StreamOwned::new(rustls::ServerConnection::new(tls)?, stream);
-    tls::complete_handshake(&mut stream.conn, &mut stream.sock)?;
+    tls::complete_handshake(&mut stream.conn, &mut stream.sock, PROTOCOL)?;
     log::info!("clipboard: {peer} connected");
     sync::serve(&mut stream, &mut system_clipboard()?)
 }
@@ -218,7 +219,7 @@ fn connect(
     cert: &Certificate,
     authorized: AuthorizedKeys,
 ) -> Result<(), ClipboardError> {
-    let tls = tls::client_config(cert, authorized)?;
+    let tls = tls::client_config(cert, Some(authorized), PROTOCOL)?;
     thread::spawn(move || {
         let mut last_error = None;
         loop {
@@ -270,7 +271,7 @@ fn dial(
                     let name = tls::SERVER_NAME.try_into().expect("valid server name");
                     let conn = rustls::ClientConnection::new(tls.clone(), name)?;
                     let mut stream = rustls::StreamOwned::new(conn, stream);
-                    tls::complete_handshake(&mut stream.conn, &mut stream.sock)?;
+                    tls::complete_handshake(&mut stream.conn, &mut stream.sock, PROTOCOL)?;
                     // the listener may still reject our certificate
                     sync::greet(&mut stream)?;
                     Ok(stream)

@@ -1,5 +1,8 @@
 use crate::capture_test::TestCaptureArgs;
+use crate::configure::ConfigureArgs;
 use crate::emulation_test::TestEmulationArgs;
+#[cfg(any(target_os = "macos", windows))]
+use crate::pairing::PairArgs;
 use clap::{Parser, Subcommand, ValueEnum};
 use notify::{EventKind, RecommendedWatcher, Watcher};
 use serde::{Deserialize, Serialize};
@@ -125,6 +128,16 @@ pub enum Command {
     Cli(CliArgs),
     /// run in daemon mode
     Daemon,
+    /// change the configuration file and print the result
+    Configure(ConfigureArgs),
+    /// Internal process of the setup windows that finds and pairs devices.
+    #[cfg(any(target_os = "macos", windows))]
+    #[command(hide = true)]
+    Pair(PairArgs),
+    /// Internal process of the install script that asks for the Accessibility permission.
+    #[cfg(target_os = "macos")]
+    #[command(hide = true)]
+    RequestPermission,
     /// Internal daemon managed by the Windows service; no frontend IPC.
     #[cfg(windows)]
     #[command(hide = true)]
@@ -575,6 +588,25 @@ impl Config {
         }
         self.config_toml.as_mut().expect("config").clients =
             Some(clients.into_iter().map(|c| c.into()).collect::<Vec<_>>());
+    }
+
+    /// whether the configuration file was read successfully
+    pub fn is_valid(&self) -> bool {
+        self.config_toml.is_some()
+    }
+
+    /// set whether and how to share the clipboard
+    pub fn set_clipboard(&mut self, clipboard: Option<ClipboardMode>) {
+        self.config_toml
+            .get_or_insert_with(Default::default)
+            .clipboard = clipboard;
+    }
+
+    /// set the input-emulation backend, `None` selects it automatically
+    pub fn set_emulation_backend(&mut self, backend: Option<EmulationBackend>) {
+        self.config_toml
+            .get_or_insert_with(Default::default)
+            .emulation_backend = backend;
     }
 
     /// set authorized keys

@@ -254,7 +254,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        clipboard::{AuthorizedKeys, configure, tls},
+        clipboard::{AuthorizedKeys, PROTOCOL, configure, tls},
         crypto,
     };
 
@@ -337,8 +337,8 @@ mod tests {
     ) -> Result<Client, ClipboardError> {
         let (ours, theirs) = (generate(), generate());
         let (we_accept, they_accept) = accepted(&ours, &theirs);
-        let server = tls::server_config(&theirs, they_accept)?;
-        let client = tls::client_config(&ours, we_accept)?;
+        let server = tls::server_config(&theirs, Some(they_accept), PROTOCOL)?;
+        let client = tls::client_config(&ours, Some(we_accept), PROTOCOL)?;
         let listener = TcpListener::bind("127.0.0.1:0")?;
         let addr = listener.local_addr()?;
         thread::spawn(move || {
@@ -346,7 +346,7 @@ mod tests {
             let conn = rustls::ServerConnection::new(server).unwrap();
             let mut stream = rustls::StreamOwned::new(conn, stream);
             let mut remote = remote;
-            tls::complete_handshake(&mut stream.conn, &mut stream.sock)?;
+            tls::complete_handshake(&mut stream.conn, &mut stream.sock, PROTOCOL)?;
             serve(&mut stream, &mut remote)
         });
         let stream = TcpStream::connect(addr)?;
@@ -354,7 +354,7 @@ mod tests {
         let name = tls::SERVER_NAME.try_into().unwrap();
         let conn = rustls::ClientConnection::new(client, name)?;
         let mut stream = rustls::StreamOwned::new(conn, stream);
-        tls::complete_handshake(&mut stream.conn, &mut stream.sock)?;
+        tls::complete_handshake(&mut stream.conn, &mut stream.sock, PROTOCOL)?;
         greet(&mut stream)?;
         Ok(stream)
     }

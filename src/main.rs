@@ -1,10 +1,13 @@
 use env_logger::Env;
 use input_capture::InputCaptureError;
 use input_emulation::InputEmulationError;
+#[cfg(any(target_os = "macos", windows))]
+use lan_mouse::pairing::{self, PairingError};
 use lan_mouse::{
     capture_test,
     clipboard::ClipboardError,
     config::{self, Command, Config, ConfigError},
+    configure::{self, ConfigureError},
     emulation_test,
     service::{Service, ServiceError},
 };
@@ -41,6 +44,11 @@ enum LanMouseError {
     Cli(#[from] CliError),
     #[error(transparent)]
     Clipboard(#[from] ClipboardError),
+    #[error(transparent)]
+    Configure(#[from] ConfigureError),
+    #[cfg(any(target_os = "macos", windows))]
+    #[error(transparent)]
+    Pairing(#[from] PairingError),
 }
 
 fn main() {
@@ -103,6 +111,11 @@ fn run() -> Result<(), LanMouseError> {
             Command::TestEmulation(args) => run_async(emulation_test::run(config, args))?,
             Command::TestCapture(args) => run_async(capture_test::run(config, args))?,
             Command::Cli(cli_args) => run_async(lan_mouse_cli::run(cli_args))?,
+            Command::Configure(args) => configure::run(config, args)?,
+            #[cfg(any(target_os = "macos", windows))]
+            Command::Pair(args) => pairing::run(&config, args)?,
+            #[cfg(target_os = "macos")]
+            Command::RequestPermission => lan_mouse::macos_permission::request(),
             #[cfg(windows)]
             Command::ServiceDaemon => run_async(run_service(config))?,
             #[cfg(windows)]
