@@ -167,7 +167,7 @@ powershell -ExecutionPolicy Bypass -File .\install-windows.ps1
 
 - MacOS: the script waits until `lan-mouse` is enabled under Privacy & Security > Accessibility. Also allow local network access and incoming connections when macOS asks. The program runs as the LaunchAgent `local.lan-mouse-daemon`.
 - Windows: the program runs as the [service](tools/windows-service/README.md) `lan-mouse`, which also controls UAC prompts, and reads `C:\ProgramData\lan-mouse\config.toml`. The firewall accepts input only from the address of the other device.
-- Run the script again to update the program or to change the other device. Entering a device replaces the configuration and keeps a copy of the previous one.
+- Run the script again to update the program or to change the other device. Entering a device replaces the whole configuration and keeps a copy of the previous one, so add further settings such as `emulation_backend = "windows-fakerinput"` again afterwards.
 - `install-macos.sh --uninstall` and `install-windows.ps1 -Uninstall` remove the program. Configuration, certificate and the Windows firewall rule stay for a later installation.
 </details>
 
