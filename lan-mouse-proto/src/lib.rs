@@ -49,8 +49,9 @@ impl Display for Position {
 #[derive(Clone, Copy, Debug)]
 pub enum ProtoEvent {
     /// notify a client that the cursor entered its region at the given position
+    /// and, if known, at which place of this edge, from 0 (top or left) to 65534.
     /// [`ProtoEvent::Ack`] with the same serial is used for synchronization between devices
-    Enter(Position),
+    Enter(Position, Option<u16>),
     /// notify a client that the cursor left its region
     /// [`ProtoEvent::Ack`] with the same serial is used for synchronization between devices
     Leave(u32),
@@ -68,7 +69,7 @@ pub enum ProtoEvent {
 impl Display for ProtoEvent {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         match self {
-            ProtoEvent::Enter(s) => write!(f, "Enter({s})"),
+            ProtoEvent::Enter(s, _) => write!(f, "Enter({s})"),
             ProtoEvent::Leave(s) => write!(f, "Leave({s})"),
             ProtoEvent::Ack(s) => write!(f, "Ack({s})"),
             ProtoEvent::Input(e) => write!(f, "{e}"),
@@ -117,7 +118,7 @@ impl ProtoEvent {
             },
             ProtoEvent::Ping => EventType::Ping,
             ProtoEvent::Pong(_) => EventType::Pong,
-            ProtoEvent::Enter(_) => EventType::Enter,
+            ProtoEvent::Enter(..) => EventType::Enter,
             ProtoEvent::Leave(_) => EventType::Leave,
             ProtoEvent::Ack(_) => EventType::Ack,
         }
@@ -171,7 +172,11 @@ impl TryFrom<[u8; MAX_EVENT_SIZE]> for ProtoEvent {
             ))),
             EventType::Ping => Ok(Self::Ping),
             EventType::Pong => Ok(Self::Pong(decode_u8(&mut buf)? != 0)),
-            EventType::Enter => Ok(Self::Enter(decode_u8(&mut buf)?.try_into()?)),
+            EventType::Enter => Ok(Self::Enter(
+                decode_u8(&mut buf)?.try_into()?,
+                // 0 is unknown, older versions do not send this value
+                decode_u16(&mut buf)?.checked_sub(1),
+            )),
             EventType::Leave => Ok(Self::Leave(decode_u32(&mut buf)?)),
             EventType::Ack => Ok(Self::Ack(decode_u32(&mut buf)?)),
         }
@@ -235,7 +240,10 @@ impl From<ProtoEvent> for ([u8; MAX_EVENT_SIZE], usize) {
                 },
                 ProtoEvent::Ping => {}
                 ProtoEvent::Pong(alive) => encode_u8(buf, len, alive as u8),
-                ProtoEvent::Enter(pos) => encode_u8(buf, len, pos as u8),
+                ProtoEvent::Enter(pos, crossing) => {
+                    encode_u8(buf, len, pos as u8);
+                    encode_u16(buf, len, crossing.map_or(0, |c| c.saturating_add(1)));
+                }
                 ProtoEvent::Leave(serial) => encode_u32(buf, len, serial),
                 ProtoEvent::Ack(serial) => encode_u32(buf, len, serial),
             }
@@ -257,6 +265,7 @@ macro_rules! decode_impl {
 }
 
 decode_impl!(u8);
+decode_impl!(u16);
 decode_impl!(u32);
 decode_impl!(i32);
 decode_impl!(f64);
@@ -277,6 +286,29 @@ macro_rules! encode_impl {
 }
 
 encode_impl!(u8);
+encode_impl!(u16);
 encode_impl!(u32);
 encode_impl!(i32);
 encode_impl!(f64);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn enter_with_and_without_place() {
+        for crossing in [None, Some(0), Some(40000), Some(u16::MAX - 1)] {
+            let (buf, _) = ProtoEvent::Enter(Position::Right, crossing).into();
+            let event = ProtoEvent::try_from(buf).unwrap();
+            assert!(matches!(event, ProtoEvent::Enter(Position::Right, c) if c == crossing));
+        }
+    }
+
+    #[test]
+    fn enter_of_older_versions() {
+        let mut buf = [0; MAX_EVENT_SIZE];
+        buf[..2].copy_from_slice(&[EventType::Enter as u8, Position::Top as u8]);
+        let event = ProtoEvent::try_from(buf).unwrap();
+        assert!(matches!(event, ProtoEvent::Enter(Position::Top, None)));
+    }
+}

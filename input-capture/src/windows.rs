@@ -34,6 +34,10 @@ impl Capture for WindowsInputCapture {
         Ok(())
     }
 
+    fn move_cursor(&mut self, pos: Position, crossing: u16) {
+        self.event_thread.move_cursor(pos, crossing);
+    }
+
     async fn terminate(&mut self) -> Result<(), CaptureError> {
         Ok(())
     }

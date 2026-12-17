@@ -56,7 +56,7 @@ pub(crate) enum CaptureType {
 #[derive(Clone, Debug)]
 enum CaptureRequest {
     /// capture must release the mouse
-    Release,
+    Release(input_capture::Position, Option<u16>),
     /// add a capture client
     Create(CaptureHandle, Position, CaptureType),
     /// destory a capture client
@@ -87,6 +87,7 @@ impl Capture {
             request_rx,
             release_bind: Rc::new(RefCell::new(release_bind)),
             state: Default::default(),
+            crossing: None,
         };
         let task = spawn_local(capture_task.run());
         Self {
@@ -129,9 +130,10 @@ impl Capture {
             .expect("channel closed");
     }
 
-    pub(crate) fn release(&self) {
+    /// the cursor of another device has entered at this edge and place
+    pub(crate) fn release(&self, pos: lan_mouse_ipc::Position, crossing: Option<u16>) {
         self.request_tx
-            .send(CaptureRequest::Release)
+            .send(CaptureRequest::Release(to_capture_pos(pos), crossing))
             .expect("channel closed");
     }
 
@@ -176,6 +178,8 @@ struct CaptureTask {
     release_bind: Rc<RefCell<Vec<scancode::Linux>>>,
     request_rx: Receiver<CaptureRequest>,
     state: State,
+    /// where the cursor left the screen
+    crossing: Option<u16>,
 }
 
 impl CaptureTask {
@@ -255,7 +259,7 @@ impl CaptureTask {
                         CaptureRequest::Reenable => break,
                         CaptureRequest::Create(h, p, t) => self.add_capture(h, p, t),
                         CaptureRequest::Destroy(h) => self.remove_capture(h),
-                        CaptureRequest::Release => { /* nothing to do */ }
+                        CaptureRequest::Release(..) => { /* nothing to do */ }
                         CaptureRequest::SetReleaseBind(bind) => {
                             self.release_bind.borrow_mut().clone_from(&bind);
                         }
@@ -348,7 +352,12 @@ impl CaptureTask {
                 },
                 e = self.request_rx.recv() => match e.expect("channel closed") {
                     CaptureRequest::Reenable => { /* already active */ },
-                    CaptureRequest::Release => self.release_capture(capture).await?,
+                    CaptureRequest::Release(pos, crossing) => {
+                        self.release_capture(capture).await?;
+                        if let Some(crossing) = crossing {
+                            capture.move_cursor(pos, crossing);
+                        }
+                    }
                     CaptureRequest::Create(h, p, t) => {
                         self.add_capture(h, p, t);
                         match t {
@@ -387,7 +396,8 @@ impl CaptureTask {
             return self.release_capture(capture).await;
         }
 
-        if event == CaptureEvent::Begin {
+        if let CaptureEvent::Begin(crossing) = event {
+            self.crossing = crossing;
             self.event_tx
                 .send(ICaptureEvent::CaptureBegin(handle))
                 .expect("channel closed");
@@ -414,7 +424,7 @@ impl CaptureTask {
         }
 
         // activated a new client
-        if event == CaptureEvent::Begin && Some(handle) != self.active_client {
+        if matches!(event, CaptureEvent::Begin(_)) && Some(handle) != self.active_client {
             self.state = State::WaitingForAck;
             self.active_client.replace(handle);
             self.event_tx
@@ -426,10 +436,10 @@ impl CaptureTask {
 
         let event = match event {
             CaptureEvent::End => unreachable!("handled above"),
-            CaptureEvent::Begin => ProtoEvent::Enter(opposite_pos),
+            CaptureEvent::Begin(_) => ProtoEvent::Enter(opposite_pos, self.crossing),
             CaptureEvent::Input(e) => match self.state {
                 // connection not acknowledged, repeat `Enter` event
-                State::WaitingForAck => ProtoEvent::Enter(opposite_pos),
+                State::WaitingForAck => ProtoEvent::Enter(opposite_pos, self.crossing),
                 State::Sending => ProtoEvent::Input(e),
             },
         };

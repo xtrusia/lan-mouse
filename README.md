@@ -141,7 +141,7 @@ dnf install lan-mouse
 <details>
     <summary>MacOS and Windows with clipboard sharing (this fork)</summary>
 
-The [prerelease](https://github.com/xtrusia/lan-mouse/releases/tag/integrated-0.11.0-2) has a setup window for Apple Silicon Macs and one for Windows x64. They connect one Mac and one Windows device, enable [clipboard sharing](#clipboard-sharing-macos-and-windows) and start Lan Mouse automatically.
+The [prerelease](https://github.com/xtrusia/lan-mouse/releases/tag/integrated-0.11.0-3) has a setup window for Apple Silicon Macs and one for Windows x64. They connect one Mac and one Windows device, enable [clipboard sharing](#clipboard-sharing-macos-and-windows) and start Lan Mouse automatically.
 
 1. Download and open `lan-mouse-setup-macos-arm64.zip` on the Mac and `lan-mouse-setup-windows-x86_64.exe` on Windows. Both are not signed by a registered developer: on the Mac choose "Open Anyway" under System Settings > Privacy & Security, on Windows "More info" and "Run anyway".
 2. Allow local network access when macOS asks. The devices find each other while both windows are open. If they do not, enter the address shown on the Mac in the Windows window.
@@ -160,7 +160,7 @@ The windows use one install script for each system, which also work in a termina
 MacOS:
 ```sh
 mkdir -p ~/Downloads/lan-mouse && cd ~/Downloads/lan-mouse
-url=https://github.com/xtrusia/lan-mouse/releases/download/integrated-0.11.0-2
+url=https://github.com/xtrusia/lan-mouse/releases/download/integrated-0.11.0-3
 curl -fLO $url/lan-mouse-macos-arm64.tar.gz -fLO $url/install-macos.sh
 tar -xzf lan-mouse-macos-arm64.tar.gz
 bash install-macos.sh
@@ -169,7 +169,7 @@ bash install-macos.sh
 Windows, in a PowerShell window opened with "Run as administrator":
 ```powershell
 $ProgressPreference = 'SilentlyContinue'
-$url = 'https://github.com/xtrusia/lan-mouse/releases/download/integrated-0.11.0-2'
+$url = 'https://github.com/xtrusia/lan-mouse/releases/download/integrated-0.11.0-3'
 mkdir -Force "$HOME\Downloads\lan-mouse" | Set-Location
 iwr -UseBasicParsing "$url/lan-mouse-windows-x86_64.zip" -OutFile lan-mouse.zip
 iwr -UseBasicParsing "$url/install-windows.ps1" -OutFile install-windows.ps1

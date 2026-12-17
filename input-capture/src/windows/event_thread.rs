@@ -21,16 +21,20 @@ use windows::Win32::System::StationsAndDesktops::{
     GetUserObjectInformationW, HDESK, OpenInputDesktop, SetThreadDesktop, UOI_NAME,
 };
 use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::UI::HiDpi::{
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext,
+};
 use windows::core::{PCWSTR, w};
 
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, CreateWindowExW, DestroyWindow, DispatchMessageW,
     EDD_GET_DEVICE_INTERFACE_NAME, GetMessageW, HHOOK, KBDLLHOOKSTRUCT, KillTimer, LLKHF_EXTENDED,
-    MSG, MSLLHOOKSTRUCT, PostThreadMessageW, RegisterClassW, SetTimer, SetWindowsHookExW,
-    TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL, WINDOW_STYLE,
-    WM_DISPLAYCHANGE, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN,
-    WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_RBUTTONUP,
-    WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WM_USER, WM_XBUTTONDOWN, WM_XBUTTONUP, WNDCLASSW,
+    MSG, MSLLHOOKSTRUCT, PostThreadMessageW, RegisterClassW, SetCursorPos, SetTimer,
+    SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL,
+    WINDOW_STYLE, WM_DISPLAYCHANGE, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN,
+    WM_RBUTTONUP, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WM_USER, WM_XBUTTONDOWN, WM_XBUTTONUP,
+    WNDCLASSW,
 };
 
 use input_event::{
@@ -39,6 +43,7 @@ use input_event::{
 };
 
 use super::{CaptureEvent, Position, display_util};
+use crate::edge;
 
 pub(crate) struct EventThread {
     request_buffer: Arc<Mutex<Vec<ClientUpdate>>>,
@@ -59,6 +64,10 @@ impl EventThread {
 
     pub(crate) fn release_capture(&self) {
         self.signal(RequestType::Release);
+    }
+
+    pub(crate) fn move_cursor(&self, pos: Position, crossing: u16) {
+        self.client_update(ClientUpdate::MoveCursor(pos, crossing));
     }
 
     pub(crate) fn create(&self, pos: Position) {
@@ -103,6 +112,7 @@ enum RequestType {
 enum ClientUpdate {
     Create(Position),
     Destroy(Position),
+    MoveCursor(Position, u16),
 }
 
 fn blocking_send_event(pos: Position, event: CaptureEvent) {
@@ -453,7 +463,9 @@ fn check_client_activation(wparam: WPARAM, lparam: LPARAM) -> bool {
     /* notify main thread */
     log::debug!("ENTERED @ {prev_pos:?} -> {curr_pos:?}");
     let active = ACTIVE_CLIENT.get().expect("active client");
-    blocking_send_event(active, CaptureEvent::Begin);
+    let (x, y) = entry_point;
+    let crossing = edge::crossing(&edge_displays(), active, (x.into(), y.into()));
+    blocking_send_event(active, CaptureEvent::Begin(crossing));
 
     ret
 }
@@ -585,7 +597,39 @@ fn update_clients(request: ClientUpdate) {
             }
             CLIENTS.with_borrow_mut(|clients| clients.remove(&pos));
         }
+        ClientUpdate::MoveCursor(pos, crossing) => move_cursor(pos, crossing),
     }
+}
+
+fn edge_displays() -> Vec<edge::Display> {
+    DISPLAYS.with_borrow_mut(|(displays, generation)| {
+        update_display_regions(displays, generation);
+        let display = |d: &RECT| edge::Display {
+            left: d.left.into(),
+            top: d.top.into(),
+            right: d.right.into(),
+            bottom: d.bottom.into(),
+        };
+        displays.iter().map(display).collect()
+    })
+}
+
+fn move_cursor(pos: Position, crossing: u16) {
+    let Some((x, y)) = edge::entry_point(&edge_displays(), pos, crossing) else {
+        return;
+    };
+    let (x, y) = (x as i32, y as i32);
+    // the next movement starts here, it must not count as crossing an edge
+    PREV_POS.replace(Some((x, y)));
+    unsafe {
+        // the displays are in physical pixels, also if Windows scales this process
+        let context = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        if let Err(e) = SetCursorPos(x, y) {
+            log::warn!("cannot move the cursor: {e}");
+        }
+        SetThreadDpiAwarenessContext(context);
+    }
+    log::debug!("cursor moved to ({x}, {y})");
 }
 
 fn to_key_event(wparam: WPARAM, lparam: LPARAM) -> Option<KeyboardEvent> {

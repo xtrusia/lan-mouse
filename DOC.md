@@ -80,6 +80,12 @@ which ensures clients can only be controlled directly and not indirectly through
 
 Lan Mouse connects to active clients in the background and checks every second whether they respond and accept input. The barrier at the edge of the screen exists only while the client is reachable, so the pointer never leaves towards a device that is turned off. Both devices can configure each other as clients to allow control in both directions.
 
+### Place of the pointer at the edge
+
+`Enter` contains the place where the pointer left the screen, as a fraction of the edge that it crossed, and the other device moves its pointer to the same fraction of its own edge. Only the monitors at the outermost edge count, so the full height of a small screen corresponds to the full height of a large one. The capture backends for macOS and Windows support this. `Enter` without this value, for example from an older version, leaves the pointer where it was.
+
+`Leave` does not contain the place. If only one device has configured the other one as a client, the pointer therefore returns at the height where it left.
+
 ### Clipboard sharing
 
 The listening side accepts TLS 1.3 connections on the TCP port with the same number as the UDP input port. Both sides present the certificate that they use for input and accept only fingerprints from `authorized_fingerprints`. Clipboard data has its own connection, so a large image does not delay input.

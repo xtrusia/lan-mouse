@@ -251,9 +251,12 @@ async fn read_loop(
     conn: ArcConn,
     dtls_tx: Sender<ListenEvent>,
 ) -> Result<(), Error> {
-    let mut b = [0u8; MAX_EVENT_SIZE];
-
-    while conn.recv(&mut b).await.is_ok() {
+    loop {
+        // messages can be shorter, nothing of the previous one must remain
+        let mut b = [0u8; MAX_EVENT_SIZE];
+        if conn.recv(&mut b).await.is_err() {
+            break;
+        }
         match b.try_into() {
             Ok(event) => dtls_tx
                 .send(ListenEvent::Msg { event, addr })

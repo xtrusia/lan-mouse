@@ -15,6 +15,9 @@ pub use error::{CaptureCreationError, CaptureError, InputCaptureError};
 
 pub mod error;
 
+#[cfg(any(windows, target_os = "macos"))]
+mod edge;
+
 #[cfg(libei)]
 mod libei;
 
@@ -35,10 +38,15 @@ mod dummy;
 
 pub type CaptureHandle = u64;
 
+/// Largest value for the place where the cursor crosses an edge of the screen.
+/// 0 is the top or left end of this edge.
+pub const CROSSING_MAX: u16 = u16::MAX - 1;
+
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub enum CaptureEvent {
-    /// capture on this capture handle is now active
-    Begin,
+    /// capture on this capture handle is now active, the cursor has crossed
+    /// the edge at this place (up to [`CROSSING_MAX`]) if the backend knows it
+    Begin(Option<u16>),
     /// backend released capture; the consumer must release its remote state
     End,
     /// input event coming from capture handle
@@ -48,7 +56,7 @@ pub enum CaptureEvent {
 impl Display for CaptureEvent {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            CaptureEvent::Begin => write!(f, "begin capture"),
+            CaptureEvent::Begin(_) => write!(f, "begin capture"),
             CaptureEvent::End => write!(f, "end capture"),
             CaptureEvent::Input(e) => write!(f, "{e}"),
         }
@@ -175,6 +183,12 @@ impl InputCapture {
         self.capture.release().await
     }
 
+    /// move the cursor to the place `crossing` (up to [`CROSSING_MAX`]) of the
+    /// edge at `pos`, if the backend supports it. The mouse must be released.
+    pub fn move_cursor(&mut self, pos: Position, crossing: u16) {
+        self.capture.move_cursor(pos, crossing);
+    }
+
     /// Drain and return every key the capture has forwarded as
     /// down-but-not-up. The caller is expected to synthesize key-up
     /// events to the remote peer for each — otherwise the peer
@@ -294,6 +308,9 @@ trait Capture: Stream<Item = Result<(Position, CaptureEvent), CaptureError>> + U
 
     /// release mouse
     async fn release(&mut self) -> Result<(), CaptureError>;
+
+    /// move the cursor, see [`InputCapture::move_cursor`]
+    fn move_cursor(&mut self, _pos: Position, _crossing: u16) {}
 
     /// destroy the input capture
     async fn terminate(&mut self) -> Result<(), CaptureError>;

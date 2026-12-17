@@ -1,4 +1,5 @@
 use super::{Capture, CaptureError, CaptureEvent, Position, error::MacosCaptureCreationError};
+use crate::edge;
 use async_trait::async_trait;
 use bitflags::bitflags;
 use core_foundation::{
@@ -56,6 +57,7 @@ struct InputCaptureState {
     enter_position: Option<CGPoint>,
     /// bounds of the input capture area
     bounds: Bounds,
+    displays: Vec<edge::Display>,
     display_asleep: bool,
     resume_local: bool,
     /// current state of modifier keys
@@ -65,6 +67,7 @@ struct InputCaptureState {
 #[derive(Debug)]
 enum ProducerEvent {
     Release,
+    MoveCursor(Position, u16),
     Create(Position),
     Destroy(Position),
     EventTapDisabled,
@@ -78,6 +81,7 @@ impl InputCaptureState {
             current_pos: None,
             enter_position: None,
             bounds: Bounds::default(),
+            displays: vec![],
             display_asleep: CGDisplay::main().is_asleep(),
             resume_local: false,
             modifier_state: Default::default(),
@@ -122,12 +126,19 @@ impl InputCaptureState {
         let active_ids =
             CGDisplay::active_displays().map_err(MacosCaptureCreationError::ActiveDisplays)?;
         self.bounds = Bounds::default();
+        self.displays.clear();
         active_ids.iter().for_each(|d| {
             let bounds = CGDisplay::new(*d).bounds();
             self.bounds.xmin = self.bounds.xmin.min(bounds.origin.x);
             self.bounds.xmax = self.bounds.xmax.max(bounds.origin.x + bounds.size.width);
             self.bounds.ymin = self.bounds.ymin.min(bounds.origin.y);
             self.bounds.ymax = self.bounds.ymax.max(bounds.origin.y + bounds.size.height);
+            self.displays.push(edge::Display {
+                left: bounds.origin.x,
+                top: bounds.origin.y,
+                right: bounds.origin.x + bounds.size.width,
+                bottom: bounds.origin.y + bounds.size.height,
+            });
         });
 
         log::debug!("Updated displays bounds: {0:?}", self.bounds);
@@ -174,6 +185,13 @@ impl InputCaptureState {
                 if self.current_pos.is_some() {
                     self.show_cursor()?;
                     self.current_pos = None;
+                }
+            }
+            ProducerEvent::MoveCursor(pos, crossing) => {
+                if let Some((x, y)) = edge::entry_point(&self.displays, pos, crossing) {
+                    CGDisplay::warp_mouse_cursor_position(CGPoint::new(x, y))
+                        .map_err(CaptureError::WarpCursor)?;
+                    log::debug!("cursor moved to ({x}, {y})");
                 }
             }
             ProducerEvent::Create(p) => {
@@ -539,7 +557,9 @@ fn create_event_tap<'a>(
                 state
                     .start_capture(cg_ev, new_pos)
                     .unwrap_or_else(|e| log::warn!("{e}"));
-                res_events.push(CaptureEvent::Begin);
+                let CGPoint { x, y } = cg_ev.location();
+                let crossing = edge::crossing(&state.displays, new_pos, (x, y));
+                res_events.push(CaptureEvent::Begin(crossing));
                 state.hide_cursor().unwrap_or_else(|e| log::warn!("{e}"));
                 state.current_pos = Some(new_pos);
             }
@@ -833,6 +853,15 @@ impl Capture for MacOSInputCapture {
         Ok(())
     }
 
+    fn move_cursor(&mut self, pos: Position, crossing: u16) {
+        let notify_tx = self.notify_tx.clone();
+        tokio::task::spawn_local(async move {
+            let _ = notify_tx
+                .send(ProducerEvent::MoveCursor(pos, crossing))
+                .await;
+        });
+    }
+
     async fn terminate(&mut self) -> Result<(), CaptureError> {
         Ok(())
     }
@@ -1016,6 +1045,7 @@ mod display_power_tests {
             current_pos: Some(Position::Left),
             enter_position: Some(CGPoint::new(0.0, 100.0)),
             bounds: Bounds::default(),
+            displays: vec![],
             display_asleep: false,
             resume_local: false,
             modifier_state: XMods::ShiftMask,

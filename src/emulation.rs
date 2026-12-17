@@ -51,7 +51,10 @@ pub(crate) enum EmulationEvent {
     /// emulation was enabled
     EmulationEnabled,
     /// capture should be released
-    ReleaseNotify,
+    ReleaseNotify {
+        pos: lan_mouse_ipc::Position,
+        crossing: Option<u16>,
+    },
 }
 
 enum EmulationRequest {
@@ -136,12 +139,13 @@ impl ListenTask {
                         log::trace!("{event} <-<-<-<-<- {addr}");
                         last_response.insert(addr, Instant::now());
                         match event {
-                            ProtoEvent::Enter(pos) => {
+                            ProtoEvent::Enter(pos, crossing) => {
+                                let pos = to_ipc_pos(pos);
                                 if let Some(fingerprint) = self.listener.get_certificate_fingerprint(addr).await {
                                     log::info!("releasing capture: {addr} entered this device");
-                                    self.event_tx.send(EmulationEvent::ReleaseNotify).expect("channel closed");
+                                    self.event_tx.send(EmulationEvent::ReleaseNotify { pos, crossing }).expect("channel closed");
                                     self.listener.reply(addr, ProtoEvent::Ack(0)).await;
-                                    self.event_tx.send(EmulationEvent::Entered{addr, pos: to_ipc_pos(pos), fingerprint}).expect("channel closed");
+                                    self.event_tx.send(EmulationEvent::Entered{addr, pos, fingerprint}).expect("channel closed");
                                 }
                             }
                             ProtoEvent::Leave(_) => {
