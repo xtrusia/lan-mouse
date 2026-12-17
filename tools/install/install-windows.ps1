@@ -1,11 +1,20 @@
 #Requires -RunAsAdministrator
 # Installs the lan-mouse.exe next to this script as a Windows service, connects
-# it to one Mac and starts it with Windows. Without the peer parameters the
-# script asks for them.
+# it to one Mac and starts it with Windows. Without parameters the script asks
+# for the other device.
 param(
+    # connect to this device instead of the current one, several addresses are separated by commas
     [string]$PeerAddress,
     [string]$PeerFingerprint,
+    [string]$PeerName,
+    # position of the other device: left, right, top or bottom
     [string]$Position,
+    # share the clipboard
+    [ValidateSet('true', 'false')][string]$Clipboard,
+    # send input through the FakerInput driver
+    [ValidateSet('true', 'false')][string]$FakerInput,
+    # do not ask for the other device
+    [switch]$KeepConfiguration,
     [switch]$Uninstall
 )
 $ErrorActionPreference = 'Stop'
@@ -47,37 +56,16 @@ function Remove-LanMouse {
     Stop-LanMouse
     & sc.exe delete $serviceName | Out-Null
     if ($LASTEXITCODE) { throw "Cannot delete the service $serviceName" }
+    Remove-NetFirewallRule -Name $ruleName -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $binary
     if (-not (Get-ChildItem -LiteralPath $installDir)) { Remove-Item -LiteralPath $installDir }
 }
 
-function Assert-Peer {
-    $ip = $null
-    if (-not ([ipaddress]::TryParse($PeerAddress, [ref]$ip) -and $ip.ToString() -eq $PeerAddress)) { throw "Not an IP address: $PeerAddress" }
-    if ($PeerFingerprint -notmatch '^([0-9a-f]{2}:){31}[0-9a-f]{2}$') { throw "Not a certificate fingerprint: $PeerFingerprint" }
-    if ($Position -notin 'left', 'right', 'top', 'bottom') { throw "Not a position: $Position" }
-}
-
-function Set-Peer {
-    $backup = "$config." + (Get-Date -Format yyyyMMddHHmmss)
-    Copy-Item -LiteralPath $config -Destination $backup
-    Write-Host "Previous configuration: $backup"
-    $text = @"
-port = $port
-clipboard = "connect"
-
-[[clients]]
-ips = ["$PeerAddress"]
-position = "$($Position.ToLower())"
-activate_on_startup = true
-
-[authorized_fingerprints]
-"$($PeerFingerprint.ToLower())" = "$PeerAddress"
-"@
-    # Windows PowerShell would write a byte order mark
-    [IO.File]::WriteAllText($config, $text.Replace("`r`n", "`n") + "`n")
-    Remove-NetFirewallRule -Name $ruleName -ErrorAction SilentlyContinue
-    New-NetFirewallRule -Name $ruleName -DisplayName $ruleName -Direction Inbound -Action Allow -Protocol UDP -LocalPort $port -RemoteAddress $PeerAddress -Program $binary -Profile Any | Out-Null
+# change the configuration with the given options and return it
+function Invoke-Configure([string[]]$Options) {
+    $json = & $source --config $config --cert-path $userCert configure @Options
+    if ($LASTEXITCODE) { throw 'The configuration was not changed.' }
+    $json | ConvertFrom-Json
 }
 
 $service = Get-CimInstance Win32_Service -Filter "Name='$serviceName'"
@@ -87,12 +75,10 @@ if ($service -and $service.PathName -ne $command) {
 if ($Uninstall) {
     if (-not $service) { throw 'Lan Mouse is not installed.' }
     Remove-LanMouse
-    Write-Host "Lan Mouse is removed. A later installation can reuse what is still there:"
-    Write-Host "  $dataDir, $userDir and the firewall rule $ruleName"
+    Write-Host "Lan Mouse is removed. Configuration and certificate are still in $dataDir and $userDir."
     return
 }
 
-if ($PeerAddress -or $PeerFingerprint -or $Position) { Assert-Peer }
 if (-not (Test-Path -LiteralPath $source)) { throw "$source not found, extract the release archive next to this script." }
 $consoleUser = (Get-CimInstance Win32_ComputerSystem).UserName
 if ($consoleUser -and $consoleUser -ne [Security.Principal.WindowsIdentity]::GetCurrent().Name) {
@@ -112,14 +98,54 @@ if (Test-Path -LiteralPath $dataDir) {
 & icacls.exe $dataDir /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null
 if ($LASTEXITCODE) { throw "Cannot protect $dataDir" }
 New-Item -ItemType Directory -Path $installDir, $userDir -Force | Out-Null
-if (Test-Path -LiteralPath $userCert) { Copy-Item -LiteralPath $userCert -Destination $cert }
+if (-not (Test-Path -LiteralPath $userCert) -and (Test-Path -LiteralPath $cert)) {
+    Copy-Item -LiteralPath $cert -Destination $userCert
+}
 
+if (-not $PSBoundParameters.Count) {
+    $address = (Get-NetIPConfiguration | Where-Object IPv4DefaultGateway).IPv4Address.IPAddress -join ', '
+    Write-Host "`nEnter these values on the other device:"
+    Write-Host "  address:     $address"
+    Write-Host "  fingerprint: $((Invoke-Configure).fingerprint)`n"
+    $PeerAddress = Read-Host 'Address of the other device (empty to keep the current configuration)'
+    if ($PeerAddress) {
+        $PeerFingerprint = Read-Host 'Fingerprint of the other device'
+        $Position = Read-Host 'Position of the other device (left, right, top, bottom)'
+    }
+}
+$options = @()
+if ($PeerAddress) { $options += '--peer', $PeerAddress }
+if ($PeerFingerprint) { $options += '--fingerprint', $PeerFingerprint }
+if ($PeerName) { $options += '--name', $PeerName }
+if ($Position) { $options += '--position', $Position.ToLower() }
+if ($Clipboard) { $options += '--clipboard', $Clipboard.ToLower() }
+if ($FakerInput) { $options += '--fakerinput', $FakerInput.ToLower() }
+$backup = $null
+if ($options -and (Test-Path -LiteralPath $config)) {
+    $backup = "$config." + (Get-Date -Format yyyyMMddHHmmss)
+    Copy-Item -LiteralPath $config -Destination $backup
+}
+try {
+    $configured = Invoke-Configure $options
+} catch {
+    if ($backup) { Remove-Item -LiteralPath $backup }
+    throw
+}
+if ($backup) { Write-Host "Previous configuration: $backup" }
+Copy-Item -LiteralPath $userCert -Destination $cert
+
+if ($service) { Stop-LanMouse }
+Copy-Item -LiteralPath $source -Destination $binary
+$addresses = @($configured.devices | ForEach-Object { $_.addresses })
+# an existing rule may contain more addresses, so only a new device replaces it
+$rule = Get-NetFirewallRule -Name $ruleName -ErrorAction SilentlyContinue
+if ($addresses -and ($PeerAddress -or -not $rule)) {
+    if ($rule) { Remove-NetFirewallRule -Name $ruleName }
+    New-NetFirewallRule -Name $ruleName -DisplayName $ruleName -Direction Inbound -Action Allow -Protocol UDP -LocalPort $port -RemoteAddress $addresses -Program $binary -Profile Any | Out-Null
+}
 if ($service) {
-    Stop-LanMouse
-    Copy-Item -LiteralPath $source -Destination $binary
     Start-LanMouse
 } else {
-    Copy-Item -LiteralPath $source -Destination $binary
     New-Service -Name $serviceName -DisplayName 'Lan Mouse UAC' -BinaryPathName $command -StartupType Automatic | Out-Null
     try {
         Start-LanMouse
@@ -127,26 +153,5 @@ if ($service) {
         Remove-LanMouse
         throw
     }
-}
-if (-not (Test-Path -LiteralPath $userCert)) { Copy-Item -LiteralPath $cert -Destination $userCert }
-
-$address = (Get-NetIPConfiguration | Where-Object IPv4DefaultGateway).IPv4Address.IPAddress -join ', '
-$fingerprint = (Select-String -LiteralPath (Join-Path $dataDir 'daemon.log') -Pattern 'certificate fingerprint: (\S+)' | Select-Object -Last 1).Matches.Groups[1].Value
-Write-Host "`nEnter these values on the other device:"
-Write-Host "  address:     $address"
-Write-Host "  fingerprint: $fingerprint`n"
-
-if (-not $PeerAddress) {
-    $PeerAddress = Read-Host 'Address of the other device (empty to keep the current configuration)'
-    if ($PeerAddress) {
-        $PeerFingerprint = Read-Host 'Fingerprint of the other device'
-        $Position = Read-Host 'Position of the other device (left, right, top, bottom)'
-        Assert-Peer
-    }
-}
-if ($PeerAddress) {
-    Stop-LanMouse
-    Set-Peer
-    Start-LanMouse
 }
 Write-Host "Lan Mouse is running and starts with Windows. Logs: $dataDir"
