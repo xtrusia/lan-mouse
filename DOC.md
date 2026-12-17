@@ -76,6 +76,10 @@ This ensures that
 which ensures clients can only be controlled directly and not indirectly through other clients.
 
 
+### Reachable clients
+
+Lan Mouse connects to active clients in the background and checks every second whether they respond and accept input. The barrier at the edge of the screen exists only while the client is reachable, so the pointer never leaves towards a device that is turned off. Both devices can configure each other as clients to allow control in both directions.
+
 ### macOS display sleep
 
 Display sleep releases remote input and held keys. After wake, a previously captured pointer returns to the main Mac display, with refreshed display bounds. `CaptureEvent::End` reports a backend release to the service; it does not change the network protocol.

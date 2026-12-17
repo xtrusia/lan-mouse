@@ -154,6 +154,7 @@ impl InputCapture {
             .id_map
             .remove(&id)
             .expect("no position for this handle");
+        self.pending.retain(|&(i, _)| i != id);
 
         log::debug!("destroying capture {id} @ {pos}");
         let remaining = self.position_map.get_mut(&pos).expect("id vector");
@@ -258,7 +259,11 @@ impl Stream for InputCapture {
             .unwrap_or(0);
 
         match len {
-            0 => Poll::Pending,
+            0 => {
+                // skip events of a destroyed capture
+                cx.waker().wake_by_ref();
+                Poll::Pending
+            }
             1 => Poll::Ready(Some(Ok((
                 self.position_map.get(&pos).expect("no id")[0],
                 event,

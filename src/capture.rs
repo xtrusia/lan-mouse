@@ -1,5 +1,6 @@
 use std::{
     cell::{Cell, RefCell},
+    collections::HashSet,
     rc::Rc,
     time::{Duration, Instant},
 };
@@ -11,7 +12,10 @@ use input_capture::{
 use input_event::{Event, KeyboardEvent, scancode};
 use lan_mouse_proto::ProtoEvent;
 use local_channel::mpsc::{Receiver, Sender, channel};
-use tokio::task::{JoinHandle, spawn_local};
+use tokio::{
+    task::{JoinHandle, spawn_local},
+    time::MissedTickBehavior,
+};
 use tokio_util::sync::CancellationToken;
 
 use crate::connect::LanMouseConnection;
@@ -74,6 +78,7 @@ impl Capture {
         let cancellation_token = CancellationToken::new();
         let capture_task = CaptureTask {
             active_client: None,
+            armed: Default::default(),
             backend,
             cancellation_token: cancellation_token.clone(),
             captures: Default::default(),
@@ -156,8 +161,13 @@ macro_rules! debounce {
     };
 }
 
+/// how often clients are checked for being reachable
+const REACHABILITY_INTERVAL: Duration = Duration::from_secs(1);
+
 struct CaptureTask {
     active_client: Option<CaptureHandle>,
+    /// default captures that exist in the backend, because their client is reachable
+    armed: HashSet<CaptureHandle>,
     backend: Option<input_capture::Backend>,
     cancellation_token: CancellationToken,
     captures: Vec<(CaptureHandle, Position, CaptureType)>,
@@ -177,10 +187,45 @@ impl CaptureTask {
         self.captures.retain(|&(h, ..)| handle != h);
     }
 
-    fn is_default_capture_at(&self, pos: Position) -> bool {
+    /// whether a reachable client is at the given position
+    fn is_armed_capture_at(&self, pos: Position) -> bool {
         self.captures
             .iter()
-            .any(|&(_, p, t)| p == pos && t == CaptureType::Default)
+            .any(|&(h, p, _)| p == pos && self.armed.contains(&h))
+    }
+
+    /// Keep captures only for reachable clients, so that the cursor does not
+    /// leave the screen towards a device that is turned off.
+    async fn update_armed(&mut self, capture: &mut InputCapture) -> Result<(), CaptureError> {
+        for (handle, pos, capture_type) in self.captures.clone() {
+            if capture_type != CaptureType::Default {
+                continue;
+            }
+            self.conn.ensure_connected(handle).await;
+            let reachable = self.conn.reachable(handle);
+            if reachable && self.armed.insert(handle) {
+                log::info!("client {handle} is reachable");
+                capture.create(handle, pos).await?;
+            } else if !reachable && self.armed.contains(&handle) {
+                log::info!("client {handle} is not reachable");
+                self.disarm(capture, handle).await?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn disarm(
+        &mut self,
+        capture: &mut InputCapture,
+        handle: CaptureHandle,
+    ) -> Result<(), CaptureError> {
+        if self.active_client == Some(handle) {
+            self.release_capture(capture).await?;
+        }
+        if self.armed.remove(&handle) {
+            capture.destroy(handle).await?;
+        }
+        Ok(())
     }
 
     fn get_pos(&self, handle: CaptureHandle) -> Position {
@@ -250,8 +295,13 @@ impl CaptureTask {
     }
 
     async fn create_captures(&mut self, capture: &mut InputCapture) -> Result<(), CaptureError> {
+        self.armed.clear();
         let captures = self.captures.clone();
-        for (handle, pos, _type) in captures {
+        for (handle, pos, capture_type) in captures {
+            if capture_type == CaptureType::Default {
+                // created when the client is reachable
+                continue;
+            }
             tokio::select! {
                 r = capture.create(handle, pos) => r?,
                 _ = self.cancellation_token.cancelled() => return Ok(()),
@@ -264,8 +314,11 @@ impl CaptureTask {
         &mut self,
         capture: &mut InputCapture,
     ) -> Result<(), InputCaptureError> {
+        let mut reachability = tokio::time::interval(REACHABILITY_INTERVAL);
+        reachability.set_missed_tick_behavior(MissedTickBehavior::Skip);
         loop {
             tokio::select! {
+                _ = reachability.tick() => self.update_armed(capture).await?,
                 event = capture.next() => match event {
                     Some(event) => self.handle_capture_event(capture, event?).await?,
                     None => return Ok(()),
@@ -298,11 +351,18 @@ impl CaptureTask {
                     CaptureRequest::Release => self.release_capture(capture).await?,
                     CaptureRequest::Create(h, p, t) => {
                         self.add_capture(h, p, t);
-                        capture.create(h, p).await?;
+                        match t {
+                            CaptureType::Default => self.update_armed(capture).await?,
+                            CaptureType::EnterOnly => capture.create(h, p).await?,
+                        }
                     }
                     CaptureRequest::Destroy(h) => {
+                        let capture_type = self.get_type(h);
+                        match capture_type {
+                            CaptureType::Default => self.disarm(capture, h).await?,
+                            CaptureType::EnterOnly => capture.destroy(h).await?,
+                        }
                         self.remove_capture(h);
-                        capture.destroy(h).await?;
                     }
                     CaptureRequest::SetReleaseBind(bind) => {
                         self.release_bind.borrow_mut().clone_from(&bind);
@@ -345,7 +405,7 @@ impl CaptureTask {
         if self.get_type(handle) == CaptureType::EnterOnly {
             // if there is no active outgoing connection at the current capture,
             // we release the capture
-            if !self.is_default_capture_at(self.get_pos(handle)) {
+            if !self.is_armed_capture_at(self.get_pos(handle)) {
                 log::info!("releasing capture: no active client at this position");
                 capture.release().await?;
             }

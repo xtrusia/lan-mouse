@@ -16,6 +16,7 @@ use tokio::{
     net::UdpSocket,
     sync::Mutex,
     task::{JoinSet, spawn_local},
+    time::Instant,
 };
 use webrtc_dtls::{
     config::{Config, ExtendedMasterSecretType},
@@ -46,7 +47,7 @@ async fn connect(
     addr: SocketAddr,
     cert: Certificate,
 ) -> Result<(Arc<dyn Conn + Sync + Send>, SocketAddr), (SocketAddr, LanMouseConnectionError)> {
-    log::info!("connecting to {addr} ...");
+    log::debug!("connecting to {addr} ...");
     let conn = Arc::new(
         UdpSocket::bind("0.0.0.0:0")
             .await
@@ -70,29 +71,44 @@ async fn connect(
     }
 }
 
-async fn connect_any(
-    addrs: &[SocketAddr],
+struct Connector {
     cert: Certificate,
-) -> Result<(Arc<dyn Conn + Send + Sync>, SocketAddr), LanMouseConnectionError> {
-    let mut joinset = JoinSet::new();
-    for &addr in addrs {
-        joinset.spawn_local(connect(addr, cert.clone()));
-    }
-    loop {
-        match joinset.join_next().await {
-            None => return Err(LanMouseConnectionError::NotConnected),
-            Some(r) => match r.expect("join error") {
-                Ok(conn) => return Ok(conn),
-                Err((a, e)) => {
-                    log::warn!("failed to connect to {a}: `{e}`")
-                }
-            },
-        };
+    /// last error per address, repeated errors are not logged
+    failures: RefCell<HashMap<SocketAddr, String>>,
+}
+
+impl Connector {
+    async fn connect_any(
+        &self,
+        addrs: &[SocketAddr],
+    ) -> Result<(Arc<dyn Conn + Send + Sync>, SocketAddr), LanMouseConnectionError> {
+        let mut joinset = JoinSet::new();
+        for &addr in addrs {
+            joinset.spawn_local(connect(addr, self.cert.clone()));
+        }
+        loop {
+            match joinset.join_next().await {
+                None => return Err(LanMouseConnectionError::NotConnected),
+                Some(r) => match r.expect("join error") {
+                    Ok((conn, addr)) => {
+                        self.failures.borrow_mut().remove(&addr);
+                        return Ok((conn, addr));
+                    }
+                    Err((a, e)) => {
+                        let error = e.to_string();
+                        let previous = self.failures.borrow_mut().insert(a, error.clone());
+                        if previous.as_ref() != Some(&error) {
+                            log::warn!("failed to connect to {a}: `{e}`")
+                        }
+                    }
+                },
+            };
+        }
     }
 }
 
 pub(crate) struct LanMouseConnection {
-    cert: Certificate,
+    connector: Rc<Connector>,
     client_manager: ClientManager,
     conns: Rc<Mutex<HashMap<SocketAddr, Arc<dyn Conn + Send + Sync>>>>,
     connecting: Rc<Mutex<HashSet<ClientHandle>>>,
@@ -104,8 +120,12 @@ pub(crate) struct LanMouseConnection {
 impl LanMouseConnection {
     pub(crate) fn new(cert: Certificate, client_manager: ClientManager) -> Self {
         let (recv_tx, recv_rx) = channel();
-        Self {
+        let connector = Connector {
             cert,
+            failures: Default::default(),
+        };
+        Self {
+            connector: Rc::new(connector),
             client_manager,
             conns: Default::default(),
             connecting: Default::default(),
@@ -147,6 +167,23 @@ impl LanMouseConnection {
             }
         }
 
+        self.ensure_connecting(handle).await;
+        Err(LanMouseConnectionError::NotConnected)
+    }
+
+    /// whether events sent to the client are going to be emulated
+    pub(crate) fn reachable(&self, handle: ClientHandle) -> bool {
+        self.client_manager.active_addr(handle).is_some() && self.client_manager.alive(handle)
+    }
+
+    /// connect in the background unless connected already
+    pub(crate) async fn ensure_connected(&self, handle: ClientHandle) {
+        if self.client_manager.active_addr(handle).is_none() {
+            self.ensure_connecting(handle).await;
+        }
+    }
+
+    async fn ensure_connecting(&self, handle: ClientHandle) {
         // check if we are already trying to connect
         let mut connecting = self.connecting.lock().await;
         if !connecting.contains(&handle) {
@@ -154,7 +191,7 @@ impl LanMouseConnection {
             // connect in the background
             spawn_local(connect_to_handle(
                 self.client_manager.clone(),
-                self.cert.clone(),
+                self.connector.clone(),
                 handle,
                 self.conns.clone(),
                 self.connecting.clone(),
@@ -162,20 +199,19 @@ impl LanMouseConnection {
                 self.ping_response.clone(),
             ));
         }
-        Err(LanMouseConnectionError::NotConnected)
     }
 }
 
 async fn connect_to_handle(
     client_manager: ClientManager,
-    cert: Certificate,
+    connector: Rc<Connector>,
     handle: ClientHandle,
     conns: Rc<Mutex<HashMap<SocketAddr, Arc<dyn Conn + Send + Sync>>>>,
     connecting: Rc<Mutex<HashSet<ClientHandle>>>,
     tx: Sender<(ClientHandle, ProtoEvent)>,
     ping_response: Rc<RefCell<HashSet<SocketAddr>>>,
 ) -> Result<(), LanMouseConnectionError> {
-    log::info!("client {handle} connecting ...");
+    log::debug!("client {handle} connecting ...");
     // sending did not work, figure out active conn.
     if let Some(addrs) = client_manager.get_ips(handle) {
         let port = client_manager.get_port(handle).unwrap_or(DEFAULT_PORT);
@@ -183,11 +219,14 @@ async fn connect_to_handle(
             .into_iter()
             .map(|a| SocketAddr::new(a, port))
             .collect::<Vec<_>>();
-        log::info!("client ({handle}) connecting ... (ips: {addrs:?})");
-        let res = connect_any(&addrs, cert).await;
+        log::debug!("client ({handle}) connecting ... (ips: {addrs:?})");
+        let retry = Instant::now() + DEFAULT_CONNECTION_TIMEOUT;
+        let res = connector.connect_any(&addrs).await;
         let (conn, addr) = match res {
             Ok(c) => c,
             Err(e) => {
+                // a peer that rejects us immediately must not be asked constantly
+                tokio::time::sleep_until(retry).await;
                 connecting.lock().await.remove(&handle);
                 return Err(e);
             }
