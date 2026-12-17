@@ -76,6 +76,10 @@ This ensures that
 which ensures clients can only be controlled directly and not indirectly through other clients.
 
 
+### macOS display sleep
+
+Display sleep releases remote input and held keys. After wake, a previously captured pointer returns to the main Mac display, with refreshed display bounds. `CaptureEvent::End` reports a backend release to the service; it does not change the network protocol.
+
 ### Mouse button release
 
 Input emulation tracks held mouse buttons per client and releases them when that client leaves, disconnects, or emulation terminates. Button-up events without a recorded button-down are still forwarded, so they can clear a held button after a reconnect.

@@ -56,6 +56,8 @@ struct InputCaptureState {
     enter_position: Option<CGPoint>,
     /// bounds of the input capture area
     bounds: Bounds,
+    display_asleep: bool,
+    resume_local: bool,
     /// current state of modifier keys
     modifier_state: XMods,
 }
@@ -65,7 +67,6 @@ enum ProducerEvent {
     Release,
     Create(Position),
     Destroy(Position),
-    Grab(Position),
     EventTapDisabled,
     DisplayReconfigured,
 }
@@ -77,10 +78,25 @@ impl InputCaptureState {
             current_pos: None,
             enter_position: None,
             bounds: Bounds::default(),
+            display_asleep: CGDisplay::main().is_asleep(),
+            resume_local: false,
             modifier_state: Default::default(),
         };
         res.update_bounds()?;
         Ok(res)
+    }
+
+    fn display_power_changed(&mut self, asleep: bool) -> Option<(Option<Position>, bool)> {
+        if self.display_asleep == asleep {
+            return None;
+        }
+        self.display_asleep = asleep;
+        let captured = self.current_pos.take();
+        self.resume_local |= captured.is_some();
+        self.enter_position = None;
+        self.modifier_state = XMods::empty();
+        let recenter = !asleep && std::mem::take(&mut self.resume_local);
+        Some((captured, recenter))
     }
 
     fn crossed(&mut self, event: &CGEvent) -> Option<Position> {
@@ -105,6 +121,7 @@ impl InputCaptureState {
     fn update_bounds(&mut self) -> Result<(), MacosCaptureCreationError> {
         let active_ids =
             CGDisplay::active_displays().map_err(MacosCaptureCreationError::ActiveDisplays)?;
+        self.bounds = Bounds::default();
         active_ids.iter().for_each(|d| {
             let bounds = CGDisplay::new(*d).bounds();
             self.bounds.xmin = self.bounds.xmin.min(bounds.origin.x);
@@ -157,12 +174,6 @@ impl InputCaptureState {
                 if self.current_pos.is_some() {
                     self.show_cursor()?;
                     self.current_pos = None;
-                }
-            }
-            ProducerEvent::Grab(pos) => {
-                if self.current_pos.is_none() {
-                    self.hide_cursor()?;
-                    self.current_pos = Some(pos);
                 }
             }
             ProducerEvent::Create(p) => {
@@ -484,11 +495,16 @@ fn create_event_tap<'a>(
                 let _ = CGDisplay::show_cursor(&CGDisplay::main());
                 state.current_pos = None;
             }
+            drop(state);
             notify_tx
                 .blocking_send(ProducerEvent::EventTapDisabled)
                 .unwrap_or_else(|e| {
                     log::error!("Failed to send notification: {e}");
                 });
+            return CallbackResult::Keep;
+        }
+
+        if state.display_asleep {
             return CallbackResult::Keep;
         }
 
@@ -523,12 +539,13 @@ fn create_event_tap<'a>(
                     .start_capture(cg_ev, new_pos)
                     .unwrap_or_else(|e| log::warn!("{e}"));
                 res_events.push(CaptureEvent::Begin);
-                notify_tx
-                    .blocking_send(ProducerEvent::Grab(new_pos))
-                    .expect("Failed to send notification");
+                state.hide_cursor().unwrap_or_else(|e| log::warn!("{e}"));
+                state.current_pos = Some(new_pos);
             }
         }
 
+        // A full event queue must not hold the lock needed by release/display handling.
+        drop(state);
         if let Some(pos) = capture_position {
             res_events.iter().for_each(|e| {
                 // error must be ignored, since the event channel
@@ -670,6 +687,7 @@ impl MacOSInputCapture {
         }
 
         log::info!("Enabling CGEvent tap");
+        let display_event_tx = event_tx.clone();
         let event_tap_thread_state = state.clone();
         let event_tap_notify = notify_tx.clone();
         thread::spawn(move || {
@@ -686,6 +704,9 @@ impl MacOSInputCapture {
         let run_loop = ready_rx.recv().expect("channel closed")?;
 
         let _tap_task: tokio::task::JoinHandle<()> = tokio::task::spawn_local(async move {
+            // Screen power changes need not trigger display reconfiguration.
+            let mut display_poll = tokio::time::interval(std::time::Duration::from_millis(100));
+            display_poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
                 tokio::select! {
                     producer_event = notify_rx.recv() => {
@@ -696,6 +717,36 @@ impl MacOSInputCapture {
                         state.handle_producer_event(producer_event).await.unwrap_or_else(|e| {
                             log::error!("Failed to handle producer event: {e}");
                         })
+                    }
+                    _ = display_poll.tick() => {
+                        let asleep = CGDisplay::main().is_asleep();
+                        let mut state = state.lock().await;
+                        if let Some((captured, recenter)) = state.display_power_changed(asleep) {
+                            log::info!("display power changed: asleep={asleep}; releasing capture");
+                            if captured.is_some() {
+                                let _ = state.show_cursor();
+                            }
+                            if !asleep {
+                                if let Err(e) = state.update_bounds() {
+                                    log::warn!("failed to refresh display bounds: {e}");
+                                }
+                                if recenter {
+                                    let bounds = CGDisplay::main().bounds();
+                                    let center = CGPoint::new(
+                                        bounds.origin.x + bounds.size.width / 2.0,
+                                        bounds.origin.y + bounds.size.height / 2.0,
+                                    );
+                                    if let Err(e) = CGDisplay::warp_mouse_cursor_position(center) {
+                                        log::warn!("failed to return cursor after display wake: {e:?}");
+                                    }
+                                }
+                            }
+                            // Do not hold the callback's state lock while waiting on the stream.
+                            drop(state);
+                            if let Some(pos) = captured {
+                                let _ = display_event_tx.send((pos, CaptureEvent::End)).await;
+                            }
+                        }
                     }
                     _ = &mut tap_exit_rx => break,
                 }
@@ -884,5 +935,36 @@ bitflags! {
         const Mod3Mask = (1<<5);
         const Mod4Mask = (1<<6);
         const Mod5Mask = (1<<7);
+    }
+}
+
+#[cfg(test)]
+mod display_power_tests {
+    use super::*;
+
+    #[test]
+    fn sleep_releases_remote_capture_and_wake_returns_locally_once() {
+        let mut state = InputCaptureState {
+            active_clients: Lazy::new(HashSet::new),
+            current_pos: Some(Position::Left),
+            enter_position: Some(CGPoint::new(0.0, 100.0)),
+            bounds: Bounds::default(),
+            display_asleep: false,
+            resume_local: false,
+            modifier_state: XMods::ShiftMask,
+        };
+        assert_eq!(state.display_power_changed(false), None);
+        assert_eq!(
+            state.display_power_changed(true),
+            Some((Some(Position::Left), false))
+        );
+        assert_eq!(state.current_pos, None);
+        assert!(state.enter_position.is_none());
+        assert_eq!(state.modifier_state, XMods::empty());
+        assert_eq!(state.display_power_changed(true), None);
+        assert_eq!(state.display_power_changed(false), Some((None, true)));
+        assert_eq!(state.display_power_changed(false), None);
+        assert_eq!(state.display_power_changed(true), Some((None, false)));
+        assert_eq!(state.display_power_changed(false), Some((None, false)));
     }
 }

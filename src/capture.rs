@@ -333,6 +333,14 @@ impl CaptureTask {
                 .expect("channel closed");
         }
 
+        if event == CaptureEvent::End {
+            return if self.active_client == Some(handle) {
+                self.release_capture(capture).await
+            } else {
+                capture.release().await
+            };
+        }
+
         // enter only capture (for incoming connections)
         if self.get_type(handle) == CaptureType::EnterOnly {
             // if there is no active outgoing connection at the current capture,
@@ -357,6 +365,7 @@ impl CaptureTask {
         let opposite_pos = to_proto_pos(self.get_pos(handle).opposite());
 
         let event = match event {
+            CaptureEvent::End => unreachable!("handled above"),
             CaptureEvent::Begin => ProtoEvent::Enter(opposite_pos),
             CaptureEvent::Input(e) => match self.state {
                 // connection not acknowledged, repeat `Enter` event
