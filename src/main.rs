@@ -3,6 +3,7 @@ use input_capture::InputCaptureError;
 use input_emulation::InputEmulationError;
 use lan_mouse::{
     capture_test,
+    clipboard::ClipboardError,
     config::{self, Command, Config, ConfigError},
     emulation_test,
     service::{Service, ServiceError},
@@ -38,6 +39,8 @@ enum LanMouseError {
     Gtk(#[from] GtkError),
     #[error(transparent)]
     Cli(#[from] CliError),
+    #[error(transparent)]
+    Clipboard(#[from] ClipboardError),
 }
 
 fn main() {
@@ -45,19 +48,26 @@ fn main() {
     let env = Env::default().filter_or("LAN_MOUSE_LOG_LEVEL", "info");
     #[cfg(windows)]
     let env = {
-        let service_process = std::env::args().any(|a| a == "win-svc" || a == "service-daemon");
-        if service_process {
-            let name = if std::env::args().nth(1).as_deref() == Some("win-svc") {
-                "winsvc.log"
-            } else {
-                "daemon.log"
-            };
-            let path = std::path::Path::new(r"C:\ProgramData\lan-mouse").join(name);
+        let has_arg = |arg: &str| std::env::args().any(|a| a == arg);
+        let service_data = std::path::Path::new(r"C:\ProgramData\lan-mouse");
+        let log_file = if has_arg("win-svc") {
+            Some(service_data.join("winsvc.log"))
+        } else if has_arg("service-daemon") {
+            Some(service_data.join("daemon.log"))
+        } else if has_arg("clipboard-agent") {
+            // runs as the logged-in user without access to the service directory
+            let app_data = std::env::var_os("LOCALAPPDATA").expect("user profile");
+            let directory = std::path::PathBuf::from(app_data).join("lan-mouse");
+            Some(directory.join("clipboard.log"))
+        } else {
+            None
+        };
+        if let Some(path) = log_file {
             let file = std::fs::OpenOptions::new()
                 .create(true)
                 .append(true)
                 .open(path)
-                .expect("protected service log directory must exist");
+                .expect("log directory must exist");
             env_logger::Builder::from_env(env)
                 .target(env_logger::Target::Pipe(Box::new(file)))
                 .init();
@@ -95,6 +105,8 @@ fn run() -> Result<(), LanMouseError> {
             Command::Cli(cli_args) => run_async(lan_mouse_cli::run(cli_args))?,
             #[cfg(windows)]
             Command::ServiceDaemon => run_async(run_service(config))?,
+            #[cfg(windows)]
+            Command::ClipboardAgent(args) => lan_mouse::clipboard::run_agent(&config, args)?,
             Command::Daemon => {
                 // if daemon is specified we run the service
                 match run_async(run_service(config)) {

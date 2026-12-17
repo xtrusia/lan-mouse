@@ -1,6 +1,7 @@
 use crate::{
     capture::{Capture, CaptureType, ICaptureEvent},
     client::ClientManager,
+    clipboard,
     config::{Config, ConfigClient},
     connect::LanMouseConnection,
     crypto,
@@ -89,6 +90,7 @@ impl Service {
         // load certificate
         let cert = crypto::load_or_generate_key_and_cert(config.cert_path())?;
         let public_key_fingerprint = crypto::certificate_fingerprint(&cert);
+        log::info!("certificate fingerprint: {public_key_fingerprint}");
 
         // create frontend communication adapter, exit if already running
         #[cfg(not(windows))]
@@ -105,6 +107,14 @@ impl Service {
         // listener + connection
         let listener =
             LanMouseListener::new(config.port(), cert.clone(), authorized_keys.clone()).await?;
+
+        // the Windows service shares the clipboard in a process of the logged-in user
+        if enable_frontend {
+            if let Err(e) = clipboard::start(&config, &cert, authorized_keys.clone()) {
+                log::warn!("clipboard sharing is disabled: {e}");
+            }
+        }
+
         let conn = LanMouseConnection::new(cert.clone(), client_manager.clone());
 
         // input capture + emulation

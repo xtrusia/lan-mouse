@@ -68,6 +68,20 @@ The configuration is `%LOCALAPPDATA%\lan-mouse\config.toml`, or `C:\ProgramData\
 
 Mouse movement, buttons, scrolling, modifiers and media keys use HID. Up to six ordinary keys can be held at once; F13–F24 and dedicated Hangul/Hanja keys retain the normal Windows input path. Omit the setting or select `windows` to restore the default backend. See [HID behavior and cleanup](DOC.md#windows-hid-input) for details.
 
+### Clipboard sharing (macOS and Windows)
+
+This fork can share copied text and images between macOS and Windows. It is off by default. One device listens and the other one connects, so set one of these top-level options on each device:
+
+```toml
+clipboard = "listen"   # accept connections from authorized devices
+```
+
+```toml
+clipboard = "connect"  # connect to every client with activate_on_startup = true
+```
+
+Both devices must list each other's fingerprint in `authorized_fingerprints`, and the listening device must accept TCP connections on the configured port (4242 by default). Restart Lan Mouse after changing the option. Text is limited to 8 MiB and PNG images to 16 MiB. Files are not shared. See [how clipboard sharing works](DOC.md#clipboard-sharing) for details.
+
 ### Android & IOS
 
 A proof of concept for an Android / IOS Application by [rohitsangwan01](https://github.com/rohitsangwan01) can be found [here](https://github.com/rohitsangwan01/lan-mouse-mobile).
@@ -359,6 +373,8 @@ To do so, use the `daemon` subcommand:
 ```sh
 lan-mouse daemon
 ```
+
+The daemon logs its own certificate fingerprint at startup. Add it to `authorized_fingerprints` on the other device (see [Configuration](#configuration)).
 </details>
 
 ## Systemd Service
@@ -397,6 +413,9 @@ release_bind = [ "KeyA", "KeyS", "KeyD", "KeyF" ]
 
 # optional port (defaults to 4242)
 port = 4242
+
+# optional clipboard sharing on macOS and Windows ("listen" or "connect")
+# clipboard = "listen"
 
 # list of authorized tls certificate fingerprints that
 # are accepted for incoming traffic
@@ -442,7 +461,8 @@ Where `left` can be either `left`, `right`, `top` or `bottom`.
 - [ ] X11 Input Capture
 - [ ] Latency measurement and visualization
 - [ ] Bandwidth usage measurement and visualization
-- [ ] Clipboard support
+- [x] Clipboard support (macOS and Windows)
+- [ ] Clipboard support on Linux
 
 
 ## Detailed OS Support

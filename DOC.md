@@ -80,6 +80,14 @@ which ensures clients can only be controlled directly and not indirectly through
 
 Lan Mouse connects to active clients in the background and checks every second whether they respond and accept input. The barrier at the edge of the screen exists only while the client is reachable, so the pointer never leaves towards a device that is turned off. Both devices can configure each other as clients to allow control in both directions.
 
+### Clipboard sharing
+
+The listening side accepts TLS 1.3 connections on the TCP port with the same number as the UDP input port. Both sides present the certificate that they use for input and accept only fingerprints from `authorized_fingerprints`. Clipboard data has its own connection, so a large image does not delay input.
+
+Every 500 ms the connecting side sends either its new clipboard content or a poll, and the listening side answers with its own new content. If both clipboards changed in between, the connecting side wins. Content that was copied before the connection was established is not sent. Content that macOS applications mark as `org.nspasteboard.ConcealedType`, such as passwords, is not read. Clipboard content is never written to the log.
+
+The Windows service reads `clipboard` from its own configuration and runs the connecting side in a separate process with the privileges of the logged-in user. This process uses the certificate in `%LOCALAPPDATA%\lan-mouse`, which must be the one the other device has authorized, and logs to `clipboard.log` in the same directory. The service does not support `clipboard = "listen"`.
+
 ### macOS display sleep
 
 Display sleep releases remote input and held keys. After wake, a previously captured pointer returns to the main Mac display, with refreshed display bounds. `CaptureEvent::End` reports a backend release to the service; it does not change the network protocol.

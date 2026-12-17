@@ -1,8 +1,10 @@
 // Windows service backport based on jonstelly/lan-mouse PR #373,
 // commit 9ddc443021b3bc5dedd085129546e83f3a6bc648 (GPL-3.0-or-later).
+use crate::config::clipboard_agent_args;
 use std::ffi::OsString;
+use std::path::Path;
 use std::ptr;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_TIMEOUT};
 use windows::Win32::Security::{
     DuplicateTokenEx, SecurityImpersonation, TOKEN_ALL_ACCESS, TOKEN_DUPLICATE, TOKEN_QUERY,
@@ -12,7 +14,9 @@ use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
 use windows::Win32::System::Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock};
-use windows::Win32::System::RemoteDesktop::{ProcessIdToSessionId, WTSGetActiveConsoleSessionId};
+use windows::Win32::System::RemoteDesktop::{
+    ProcessIdToSessionId, WTSGetActiveConsoleSessionId, WTSQueryUserToken,
+};
 use windows::Win32::System::Threading::{
     CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateProcessAsUserW, OpenProcess,
     OpenProcessToken, PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, STARTUPINFOW,
@@ -25,6 +29,8 @@ use windows_service::{
     service_control_handler::{self, ServiceControlHandlerResult},
     service_dispatcher,
 };
+
+const CONFIG_PATH: &str = r"C:\ProgramData\lan-mouse\config.toml";
 
 define_windows_service!(ffi_service_main, lan_mouse_service_main);
 
@@ -136,7 +142,8 @@ async fn session_manager_loop(
     log::info!("Windows service main loop started - monitoring console sessions");
 
     let mut current_session_id: Option<u32> = None;
-    let mut session_daemon: Option<SessionDaemonHandle> = None;
+    let mut session_daemon: Option<SessionProcess> = None;
+    let mut clipboard_agent = ClipboardAgent::from_config();
     let mut crash_count = 0u32;
     let mut last_crash_time = std::time::Instant::now();
 
@@ -150,6 +157,7 @@ async fn session_manager_loop(
                     log::info!("Terminating session daemon (PID={})", daemon.process_id);
                     daemon.terminate();
                 }
+                clipboard_agent.stop();
 
                 break;
             }
@@ -167,6 +175,7 @@ async fn session_manager_loop(
                             log::info!("Terminating session daemon (PID={})", daemon.process_id);
                             daemon.terminate();
                         }
+                        clipboard_agent.stop();
 
                         current_session_id = None;
                     }
@@ -204,6 +213,7 @@ async fn session_manager_loop(
                             if let Some(d) = session_daemon.take() {
                                 d.terminate();
                             }
+                            clipboard_agent.stop();
                             break;
                         }
 
@@ -224,9 +234,11 @@ async fn session_manager_loop(
                         log::info!("Terminating session daemon in old session (PID={})", daemon.process_id);
                         daemon.terminate();
                     }
+                    clipboard_agent.stop();
 
                     current_session_id = Some(active_session);
                 }
+                clipboard_agent.supervise(active_session);
 
                 // Spawn daemon in active session if needed
                 if need_spawn && session_daemon.is_none() {
@@ -263,14 +275,14 @@ fn get_active_console_session() -> u32 {
     unsafe { WTSGetActiveConsoleSessionId() }
 }
 
-/// Holds process information for a spawned session daemon
-struct SessionDaemonHandle {
+/// Holds process information for a process spawned in a user session
+struct SessionProcess {
     process_handle: HANDLE,
     thread_handle: HANDLE,
     process_id: u32,
 }
 
-impl SessionDaemonHandle {
+impl SessionProcess {
     fn is_running(&self) -> bool {
         unsafe {
             // WAIT_TIMEOUT = 0x00000102, means process still running
@@ -287,12 +299,84 @@ impl SessionDaemonHandle {
     }
 }
 
-impl Drop for SessionDaemonHandle {
+impl Drop for SessionProcess {
     fn drop(&mut self) {
         unsafe {
             let _ = CloseHandle(self.process_handle);
             let _ = CloseHandle(self.thread_handle);
         }
+    }
+}
+
+/// The process that shares the clipboard with the privileges of the logged-in
+/// user, so that the SYSTEM daemon never handles clipboard content.
+struct ClipboardAgent {
+    /// `None`, if clipboard sharing is not configured
+    arguments: Option<String>,
+    process: Option<SessionProcess>,
+    last_start: Option<Instant>,
+}
+
+/// minimum time between two starts of the clipboard process
+const CLIPBOARD_RESTART_INTERVAL: Duration = Duration::from_secs(60);
+
+impl ClipboardAgent {
+    fn from_config() -> Self {
+        let arguments = match clipboard_agent_args(Path::new(CONFIG_PATH)) {
+            Ok(args) => args.map(|args| args.to_string()),
+            Err(e) => {
+                log::error!("clipboard sharing is disabled: {CONFIG_PATH}: {e}");
+                None
+            }
+        };
+        Self {
+            arguments,
+            process: None,
+            last_start: None,
+        }
+    }
+
+    fn supervise(&mut self, session_id: u32) {
+        let Some(arguments) = &self.arguments else {
+            return;
+        };
+        if let Some(process) = &self.process {
+            if process.is_running() {
+                return;
+            }
+            log::warn!("clipboard process exited (PID={})", process.process_id);
+            self.process = None;
+        }
+        if (self.last_start).is_some_and(|t| t.elapsed() < CLIPBOARD_RESTART_INTERVAL) {
+            return;
+        }
+        let mut token = HANDLE::default();
+        if unsafe { WTSQueryUserToken(session_id, &mut token) }.is_err() {
+            // nobody is logged in
+            return;
+        }
+        self.last_start = Some(Instant::now());
+        match spawn_in_session(token, arguments) {
+            Ok(process) => {
+                log::info!(
+                    "started clipboard process in session {session_id} (PID={})",
+                    process.process_id
+                );
+                self.process = Some(process);
+            }
+            Err(e) => log::error!("failed to start clipboard process: {e}"),
+        }
+        unsafe {
+            let _ = CloseHandle(token);
+        }
+    }
+
+    /// terminate the process, the next one is started without delay
+    fn stop(&mut self) {
+        if let Some(process) = self.process.take() {
+            process.terminate();
+        }
+        self.last_start = None;
     }
 }
 
@@ -414,28 +498,27 @@ fn get_session_token(session_id: u32) -> Result<HANDLE, std::io::Error> {
 }
 
 /// Spawn session daemon in the specified session with the given token
-fn spawn_session_daemon(
-    session_id: u32,
-    token: HANDLE,
-) -> Result<SessionDaemonHandle, std::io::Error> {
+fn spawn_session_daemon(session_id: u32, token: HANDLE) -> Result<SessionProcess, std::io::Error> {
+    // Build command line with explicit config path pointing to ProgramData
+    // This ensures the session daemon uses the machine-wide config regardless of
+    // which user token (or winlogon token) is used to spawn it
+    let arguments = format!(
+        r#"--config "{CONFIG_PATH}" --cert-path "C:\ProgramData\lan-mouse\lan-mouse.pem" service-daemon"#
+    );
+    log::info!("Spawning session daemon in session {session_id} with arguments: {arguments}");
+    let daemon = spawn_in_session(token, &arguments)?;
+    log::info!(
+        "Session daemon spawned successfully: PID={}",
+        daemon.process_id
+    );
+    Ok(daemon)
+}
+
+/// Run this executable with the given token in the session of that token
+fn spawn_in_session(token: HANDLE, arguments: &str) -> Result<SessionProcess, std::io::Error> {
     unsafe {
         let exe_path = std::env::current_exe()?;
-
-        // Build command line with explicit config path pointing to ProgramData
-        // This ensures the session daemon uses the machine-wide config regardless of
-        // which user token (or winlogon token) is used to spawn it
-        let config_path = r"C:\ProgramData\lan-mouse\config.toml";
-        let command = format!(
-            r#""{}" --config "{}" --cert-path "C:\ProgramData\lan-mouse\lan-mouse.pem" service-daemon"#,
-            exe_path.display(),
-            config_path
-        );
-
-        log::info!(
-            "Spawning session daemon in session {} with command: {}",
-            session_id,
-            command
-        );
+        let command = format!(r#""{}" {arguments}"#, exe_path.display());
 
         let mut command_wide: Vec<u16> = command.encode_utf16().chain(std::iter::once(0)).collect();
         let mut desktop: Vec<u16> = "winsta0\\Default"
@@ -476,12 +559,7 @@ fn spawn_session_daemon(
 
         result.map_err(|e| std::io::Error::other(format!("CreateProcessAsUserW failed: {}", e)))?;
 
-        log::info!(
-            "Session daemon spawned successfully: PID={}",
-            proc_info.dwProcessId
-        );
-
-        Ok(SessionDaemonHandle {
+        Ok(SessionProcess {
             process_handle: proc_info.hProcess,
             thread_handle: proc_info.hThread,
             process_id: proc_info.dwProcessId,

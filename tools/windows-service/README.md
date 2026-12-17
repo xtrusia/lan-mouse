@@ -1,6 +1,6 @@
 # Windows secure desktop build
 
-Experimental backport of [Lan Mouse PR #373](https://github.com/feschber/lan-mouse/pull/373), pinned to `9ddc443021b3bc5dedd085129546e83f3a6bc648`, on v0.11.0. Only the service/session orchestrator and input-desktop switching are retained. Existing macOS scrolling and the separate clipboard helper remain independent.
+Experimental backport of [Lan Mouse PR #373](https://github.com/feschber/lan-mouse/pull/373), pinned to `9ddc443021b3bc5dedd085129546e83f3a6bc648`, on v0.11.0. Only the service/session orchestrator and input-desktop switching are retained. Clipboard sharing runs in a separate process of the logged-in user, see [clipboard sharing](../../DOC.md#clipboard-sharing).
 
 The LocalSystem service launches one SYSTEM daemon in the active console session. Input injection temporarily attaches its windowless thread to the input desktop. The service daemon disables frontend TCP IPC (5252): unauthenticated frontend configuration must not control a SYSTEM process. Configuration and the existing DTLS identity are copied to an administrators/SYSTEM-only directory. Only the configured Mac peer is allowed through the new UDP firewall rule.
 

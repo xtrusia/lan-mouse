@@ -1,5 +1,9 @@
 # Start sharing only while Windows is reachable
 
+Lan Mouse itself now captures input only towards reachable clients and can share
+the clipboard (see [DOC.md](../../DOC.md#reachable-clients)). This monitor is
+needed only with older binaries or the separate clipboard helper.
+
 `peer_presence.py` controls the existing macOS `local.lan-mouse` and
 `local.lan-mouse-clipboard` LaunchAgents. It checks the Windows SSH endpoint
 every five seconds, with a two-second connection timeout. A failed connection

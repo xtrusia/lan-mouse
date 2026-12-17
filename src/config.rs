@@ -8,7 +8,7 @@ use std::env::{self, VarError};
 use std::fmt::Display;
 use std::fs::{self, File};
 use std::io::Write;
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::{collections::HashSet, io};
 use thiserror::Error;
@@ -54,8 +54,19 @@ struct ConfigToml {
     port: Option<u16>,
     release_bind: Option<Vec<scancode::Linux>>,
     cert_path: Option<PathBuf>,
+    clipboard: Option<ClipboardMode>,
     clients: Option<Vec<TomlClient>>,
     authorized_fingerprints: Option<HashMap<String, String>>,
+}
+
+/// Clipboard sharing needs one listening and one connecting side.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ClipboardMode {
+    /// accept connections from authorized devices
+    Listen,
+    /// connect to all clients that are activated on startup
+    Connect,
 }
 
 #[derive(Clone, Serialize, Deserialize, Debug, Eq, PartialEq)]
@@ -118,6 +129,36 @@ pub enum Command {
     #[cfg(windows)]
     #[command(hide = true)]
     ServiceDaemon,
+    /// Internal clipboard process that the Windows service starts as the logged-in user.
+    #[cfg(windows)]
+    #[command(hide = true)]
+    ClipboardAgent(ClipboardAgentArgs),
+}
+
+#[cfg(windows)]
+#[derive(clap::Args, Clone, Debug, Eq, PartialEq)]
+pub struct ClipboardAgentArgs {
+    /// addresses of one peer, separated by commas
+    #[arg(long = "peer", required = true)]
+    pub peers: Vec<String>,
+    /// certificate fingerprints of accepted peers
+    #[arg(long = "fingerprint", required = true)]
+    pub fingerprints: Vec<String>,
+}
+
+#[cfg(windows)]
+impl Display for ClipboardAgentArgs {
+    /// command line including the name of the subcommand
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "clipboard-agent")?;
+        for peer in &self.peers {
+            write!(f, " --peer \"{peer}\"")?;
+        }
+        for fingerprint in &self.fingerprints {
+            write!(f, " --fingerprint \"{fingerprint}\"")?;
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, ValueEnum)]
@@ -295,6 +336,15 @@ impl From<TomlClient> for ConfigClient {
     }
 }
 
+impl ConfigClient {
+    /// all configured addresses including the port
+    pub fn addresses(&self) -> Vec<String> {
+        let ips = self.ips.iter().map(|&ip| SocketAddr::new(ip, self.port));
+        let hostname = self.hostname.iter().map(|h| format!("{h}:{}", self.port));
+        ips.map(|a| a.to_string()).chain(hostname).collect()
+    }
+}
+
 impl From<ConfigClient> for TomlClient {
     fn from(client: ConfigClient) -> Self {
         let hostname = client.hostname;
@@ -336,6 +386,25 @@ pub enum ConfigError {
 
 const DEFAULT_RELEASE_KEYS: [scancode::Linux; 4] =
     [KeyLeftCtrl, KeyLeftShift, KeyLeftMeta, KeyLeftAlt];
+
+/// Arguments of the clipboard process that the Windows service has to start
+/// according to the configuration at `path`.
+#[cfg(windows)]
+pub(crate) fn clipboard_agent_args(path: &Path) -> Result<Option<ClipboardAgentArgs>, ConfigError> {
+    let config = ConfigToml::new(path)?;
+    if config.clipboard != Some(ClipboardMode::Connect) {
+        return Ok(None);
+    }
+    let clients = config.clients.into_iter().flatten().map(ConfigClient::from);
+    let peers = clients
+        .filter(|c| c.active)
+        .map(|c| c.addresses().join(","));
+    let fingerprints = config.authorized_fingerprints.unwrap_or_default();
+    Ok(Some(ClipboardAgentArgs {
+        peers: peers.collect(),
+        fingerprints: fingerprints.into_keys().collect(),
+    }))
+}
 
 impl Config {
     pub fn new() -> Result<Self, ConfigError> {
@@ -481,6 +550,11 @@ impl Config {
             .flatten()
             .map(From::<TomlClient>::from)
             .collect()
+    }
+
+    /// whether and how to share the clipboard
+    pub fn clipboard(&self) -> Option<ClipboardMode> {
+        self.config_toml.as_ref().and_then(|c| c.clipboard)
     }
 
     /// release bind for returning control to the host
