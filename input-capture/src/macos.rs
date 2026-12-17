@@ -368,6 +368,7 @@ fn get_events(
             })))
         }
         CGEventType::ScrollWheel => {
+            // CGEvent scroll deltas have the opposite sign to the wire protocol.
             if ev.get_integer_value_field(EventField::SCROLL_WHEEL_EVENT_IS_CONTINUOUS) != 0 {
                 let v =
                     ev.get_integer_value_field(EventField::SCROLL_WHEEL_EVENT_POINT_DELTA_AXIS_1);
@@ -377,14 +378,14 @@ fn get_events(
                     result.push(CaptureEvent::Input(Event::Pointer(PointerEvent::Axis {
                         time: 0,
                         axis: 0, // Vertical
-                        value: v as f64,
+                        value: -v as f64,
                     })));
                 }
                 if h != 0 {
                     result.push(CaptureEvent::Input(Event::Pointer(PointerEvent::Axis {
                         time: 0,
                         axis: 1, // Horizontal
-                        value: h as f64,
+                        value: -h as f64,
                     })));
                 }
             } else {
@@ -397,7 +398,7 @@ fn get_events(
                     result.push(CaptureEvent::Input(Event::Pointer(
                         PointerEvent::AxisDiscrete120 {
                             axis: 0, // Vertical
-                            value: V120_STEPS_PER_LINE * v as i32,
+                            value: -V120_STEPS_PER_LINE * v as i32,
                         },
                     )));
                 }
@@ -405,7 +406,7 @@ fn get_events(
                     result.push(CaptureEvent::Input(Event::Pointer(
                         PointerEvent::AxisDiscrete120 {
                             axis: 1, // Horizontal
-                            value: V120_STEPS_PER_LINE * h as i32,
+                            value: -V120_STEPS_PER_LINE * h as i32,
                         },
                     )));
                 }
@@ -935,6 +936,72 @@ bitflags! {
         const Mod3Mask = (1<<5);
         const Mod4Mask = (1<<6);
         const Mod5Mask = (1<<7);
+    }
+}
+
+#[cfg(test)]
+mod scroll_tests {
+    use super::*;
+
+    #[test]
+    fn scroll_direction_matches_wire_protocol() {
+        for continuous in [false, true] {
+            for delta in [-3, 3] {
+                let source = CGEventSource::new(CGEventSourceStateID::Private).unwrap();
+                let event = CGEvent::new_scroll_event(
+                    source,
+                    core_graphics::event::ScrollEventUnit::LINE,
+                    2,
+                    delta,
+                    delta,
+                    0,
+                )
+                .unwrap();
+                event.set_integer_value_field(
+                    EventField::SCROLL_WHEEL_EVENT_IS_CONTINUOUS,
+                    i64::from(continuous),
+                );
+                let fields = if continuous {
+                    [
+                        EventField::SCROLL_WHEEL_EVENT_POINT_DELTA_AXIS_1,
+                        EventField::SCROLL_WHEEL_EVENT_POINT_DELTA_AXIS_2,
+                    ]
+                } else {
+                    [
+                        EventField::SCROLL_WHEEL_EVENT_DELTA_AXIS_1,
+                        EventField::SCROLL_WHEEL_EVENT_DELTA_AXIS_2,
+                    ]
+                };
+                for field in fields {
+                    event.set_integer_value_field(field, i64::from(delta));
+                }
+                let mut result = Vec::new();
+                get_events(
+                    &CGEventType::ScrollWheel,
+                    &event,
+                    &mut result,
+                    &mut XMods::empty(),
+                )
+                .unwrap();
+                let expected: Vec<_> = (0..2)
+                    .map(|axis| {
+                        CaptureEvent::Input(Event::Pointer(if continuous {
+                            PointerEvent::Axis {
+                                time: 0,
+                                axis,
+                                value: -(delta as f64),
+                            }
+                        } else {
+                            PointerEvent::AxisDiscrete120 {
+                                axis,
+                                value: -40 * delta,
+                            }
+                        }))
+                    })
+                    .collect();
+                assert_eq!(result, expected);
+            }
+        }
     }
 }
 

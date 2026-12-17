@@ -6,8 +6,8 @@ use core_graphics::display::{
     CGDirectDisplayID, CGDisplayBounds, CGGetDisplaysWithRect, CGPoint, CGRect, CGSize,
 };
 use core_graphics::event::{
-    CGEvent, CGEventFlags, CGEventTapLocation, CGEventType, CGKeyCode, CGMouseButton, EventField,
-    ScrollEventUnit,
+    CGEvent, CGEventFlags, CGEventTapLocation, CGEventType, CGKeyCode, CGMouseButton,
+    CGScrollEventUnit, EventField, ScrollEventUnit,
 };
 use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
 use input_event::{
@@ -285,6 +285,32 @@ fn clamp_to_screen_space(
     )
 }
 
+fn post_scroll(source: CGEventSource, unit: CGScrollEventUnit, axis: u8, value: i32) {
+    if axis > 1 {
+        log::warn!("invalid scroll event: {axis}, {value}");
+        return;
+    }
+    match scroll_event(source, unit, axis, value) {
+        Ok(event) => event.post(CGEventTapLocation::HID),
+        Err(()) => log::warn!("scroll event creation failed!"),
+    }
+}
+
+/// `axis` 0 is vertical, 1 is horizontal. CGEvent scroll deltas have the
+/// opposite sign to the wire protocol, where down and right are positive.
+fn scroll_event(
+    source: CGEventSource,
+    unit: CGScrollEventUnit,
+    axis: u8,
+    value: i32,
+) -> Result<CGEvent, ()> {
+    let (count, vertical, horizontal) = match axis {
+        0 => (1, -value, 0),
+        _ => (2, 0, -value),
+    };
+    CGEvent::new_scroll_event(source, unit, count, vertical, horizontal, 0)
+}
+
 #[async_trait]
 impl Emulation for MacOSEmulation {
     async fn consume(
@@ -420,56 +446,14 @@ impl Emulation for MacOSEmulation {
                         axis,
                         value,
                     } => {
-                        let value = value as i32;
-                        let (count, wheel1, wheel2, wheel3) = match axis {
-                            0 => (1, value, 0, 0), // 0 = vertical => 1 scroll wheel device (y axis)
-                            1 => (2, 0, value, 0), // 1 = horizontal => 2 scroll wheel devices (y, x) -> (0, x)
-                            _ => {
-                                log::warn!("invalid scroll event: {axis}, {value}");
-                                return Ok(());
-                            }
-                        };
-                        let event = match CGEvent::new_scroll_event(
-                            self.event_source.clone(),
-                            ScrollEventUnit::PIXEL,
-                            count,
-                            wheel1,
-                            wheel2,
-                            wheel3,
-                        ) {
-                            Ok(e) => e,
-                            Err(()) => {
-                                log::warn!("scroll event creation failed!");
-                                return Ok(());
-                            }
-                        };
-                        event.post(CGEventTapLocation::HID);
+                        let source = self.event_source.clone();
+                        post_scroll(source, ScrollEventUnit::PIXEL, axis, value as i32);
                     }
                     PointerEvent::AxisDiscrete120 { axis, value } => {
                         const LINES_PER_STEP: i32 = 3;
-                        let (count, wheel1, wheel2, wheel3) = match axis {
-                            0 => (1, value / (120 / LINES_PER_STEP), 0, 0), // 0 = vertical => 1 scroll wheel device (y axis)
-                            1 => (2, 0, value / (120 / LINES_PER_STEP), 0), // 1 = horizontal => 2 scroll wheel devices (y, x) -> (0, x)
-                            _ => {
-                                log::warn!("invalid scroll event: {axis}, {value}");
-                                return Ok(());
-                            }
-                        };
-                        let event = match CGEvent::new_scroll_event(
-                            self.event_source.clone(),
-                            ScrollEventUnit::LINE,
-                            count,
-                            wheel1,
-                            wheel2,
-                            wheel3,
-                        ) {
-                            Ok(e) => e,
-                            Err(()) => {
-                                log::warn!("scroll event creation failed!");
-                                return Ok(());
-                            }
-                        };
-                        event.post(CGEventTapLocation::HID);
+                        let source = self.event_source.clone();
+                        let lines = value / (120 / LINES_PER_STEP);
+                        post_scroll(source, ScrollEventUnit::LINE, axis, lines);
                     }
                 }
 
@@ -598,5 +582,27 @@ bitflags! {
         const Mod3Mask = (1<<5);
         const Mod4Mask = (1<<6);
         const Mod5Mask = (1<<7);
+    }
+}
+
+#[cfg(test)]
+mod scroll_tests {
+    use super::*;
+
+    #[test]
+    fn scroll_direction_matches_wire_protocol() {
+        let delta = |axis, value| {
+            let source = CGEventSource::new(CGEventSourceStateID::Private).unwrap();
+            let event = scroll_event(source, ScrollEventUnit::LINE, axis, value).unwrap();
+            [
+                EventField::SCROLL_WHEEL_EVENT_DELTA_AXIS_1,
+                EventField::SCROLL_WHEEL_EVENT_DELTA_AXIS_2,
+            ]
+            .map(|field| event.get_integer_value_field(field))
+        };
+        assert_eq!(delta(0, 3), [-3, 0]);
+        assert_eq!(delta(0, -3), [3, 0]);
+        assert_eq!(delta(1, 3), [0, -3]);
+        assert_eq!(delta(1, -3), [0, 3]);
     }
 }
