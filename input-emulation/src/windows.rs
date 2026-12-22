@@ -8,7 +8,7 @@ use async_trait::async_trait;
 use std::ops::BitOrAssign;
 use std::time::Duration;
 use tokio::task::AbortHandle;
-use windows::Win32::Foundation::GENERIC_WRITE;
+use windows::Win32::Foundation::{ERROR_NO_MORE_ITEMS, GENERIC_WRITE};
 use windows::Win32::System::StationsAndDesktops::{
     CloseDesktop, DESKTOP_ACCESS_FLAGS, DESKTOP_CONTROL_FLAGS, GetThreadDesktop, OpenInputDesktop,
     SetThreadDesktop,
@@ -53,20 +53,33 @@ impl WindowsEmulation {
     }
 }
 
+async fn retry_hid(mut send: impl FnMut() -> std::io::Result<bool>) -> std::io::Result<bool> {
+    // A failed write has not committed the button, wheel or keyboard state.
+    for delay in [1, 2, 4] {
+        match send() {
+            Err(e) if e.raw_os_error() == Some(ERROR_NO_MORE_ITEMS.0 as i32) => {
+                tokio::time::sleep(Duration::from_millis(delay)).await;
+            }
+            result => return result,
+        }
+    }
+    send()
+}
+
 #[async_trait]
 impl Emulation for WindowsEmulation {
     async fn consume(&mut self, event: Event, _: EmulationHandle) -> Result<(), EmulationError> {
         if let Some(input) = &mut self.hid_input {
-            match event {
-                Event::Pointer(pointer) => {
-                    input.consume_pointer(pointer)?;
-                    return Ok(());
-                }
-                Event::Keyboard(keyboard) if input.consume_keyboard(keyboard)? => {
+            let handled = retry_hid(|| match event {
+                Event::Pointer(pointer) => input.consume_pointer(pointer).map(|()| true),
+                Event::Keyboard(keyboard) => input.consume_keyboard(keyboard),
+            })
+            .await?;
+            if handled {
+                if matches!(event, Event::Keyboard(_)) {
                     self.kill_repeat_task();
-                    return Ok(());
                 }
-                _ => {}
+                return Ok(());
             }
         }
         match event {
@@ -318,4 +331,41 @@ fn linux_keycode_to_windows_scancode(linux_keycode: u32) -> Option<u16> {
     };
     log::trace!("windows code: {windows_scancode:?}");
     Some(windows_scancode as u16)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::retry_hid;
+    use std::io;
+
+    #[tokio::test]
+    async fn hid_retries_only_an_empty_read_queue() {
+        let mut tries = 0;
+        let handled = retry_hid(|| {
+            tries += 1;
+            if tries < 3 {
+                return Err(io::Error::from_raw_os_error(259));
+            }
+            Ok(true)
+        })
+        .await;
+        assert!(handled.unwrap());
+        assert_eq!(tries, 3);
+        assert!(!retry_hid(|| Ok(false)).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn hid_bounds_retries_and_propagates_other_errors() {
+        for (code, expected) in [(259, 4), (5, 1)] {
+            let mut tries = 0;
+            let error = retry_hid(|| {
+                tries += 1;
+                Err(io::Error::from_raw_os_error(code))
+            })
+            .await
+            .unwrap_err();
+            assert_eq!(tries, expected);
+            assert_eq!(error.raw_os_error(), Some(code));
+        }
+    }
 }

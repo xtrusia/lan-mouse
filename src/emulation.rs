@@ -296,20 +296,19 @@ struct EmulationTask {
 impl EmulationTask {
     async fn run(mut self) {
         loop {
-            if let Err(e) = self.do_emulation().await {
+            let result = self.do_emulation().await;
+            if let Err(e) = &result {
                 log::warn!("input emulation exited: {e}");
             }
             if self.exit_requested.get() {
                 break;
             }
-            // wait for reenable request
-            loop {
-                match self.request_rx.recv().await.expect("channel closed") {
-                    ProxyRequest::Reenable => break,
-                    ProxyRequest::Terminate => return,
-                    ProxyRequest::Input(..) => { /* emulation inactive => ignore */ }
-                    ProxyRequest::Remove(..) => { /* emulation inactive => ignore */ }
-                }
+            #[cfg(windows)]
+            let recover = result.is_err_and(|e| should_reopen_hid(self.backend, &e));
+            #[cfg(not(windows))]
+            let recover = false;
+            if !wait_for_reenable(&mut self.request_rx, recover).await {
+                break;
             }
         }
     }
@@ -396,6 +395,48 @@ fn to_ipc_pos(pos: Position) -> lan_mouse_ipc::Position {
     }
 }
 
+#[cfg(windows)]
+fn should_reopen_hid(
+    backend: Option<input_emulation::Backend>,
+    error: &InputEmulationError,
+) -> bool {
+    use std::error::Error;
+    use windows::Win32::Foundation::ERROR_NO_MORE_ITEMS;
+
+    if backend != Some(input_emulation::Backend::WindowsFakerInput) {
+        return false;
+    }
+    // The same write can fail when sending neutral reports during reopen.
+    let mut cause = error.source();
+    while let Some(err) = cause {
+        if let Some(io) = err.downcast_ref::<std::io::Error>() {
+            return io.raw_os_error() == Some(ERROR_NO_MORE_ITEMS.0 as i32);
+        }
+        cause = err.source();
+    }
+    false
+}
+
+async fn wait_for_reenable(rx: &mut Receiver<ProxyRequest>, recover: bool) -> bool {
+    // The Windows service has no frontend to send Reenable. Discard stale
+    // input while the device is unavailable and still allow immediate shutdown.
+    let retry = tokio::time::sleep(Duration::from_millis(250));
+    tokio::pin!(retry);
+    loop {
+        select! {
+            _ = &mut retry, if recover => {
+                log::info!("reopening FakerInput after error 259");
+                return true;
+            }
+            request = rx.recv() => match request.expect("channel closed") {
+                ProxyRequest::Reenable => return true,
+                ProxyRequest::Terminate => return false,
+                ProxyRequest::Input(..) | ProxyRequest::Remove(..) => {}
+            }
+        }
+    }
+}
+
 async fn wait_for_termination(rx: &mut Receiver<ProxyRequest>) {
     loop {
         match rx.recv().await.expect("channel closed") {
@@ -425,5 +466,35 @@ impl<T> Drop for DropGuard<T> {
         self.tx
             .send(self.on_drop.take().expect("item"))
             .expect("channel closed");
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    use input_emulation::{Backend, EmulationError};
+
+    #[tokio::test]
+    async fn fakerinput_recovers_without_a_frontend_only_for_259() {
+        let failed = |code| {
+            InputEmulationError::Emulate(EmulationError::Io(std::io::Error::from_raw_os_error(
+                code,
+            )))
+        };
+        let hid = Some(Backend::WindowsFakerInput);
+        let recover = should_reopen_hid(hid, &failed(259));
+        assert!(recover);
+        assert!(!should_reopen_hid(hid, &failed(5)));
+        assert!(!should_reopen_hid(Some(Backend::Windows), &failed(259)));
+        let (tx, mut rx) = channel();
+        tx.send(ProxyRequest::Remove("127.0.0.1:4242".parse().unwrap()))
+            .unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_secs(2), wait_for_reenable(&mut rx, recover))
+                .await
+                .unwrap()
+        );
+        tx.send(ProxyRequest::Terminate).unwrap();
+        assert!(!wait_for_reenable(&mut rx, true).await);
     }
 }
