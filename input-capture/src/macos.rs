@@ -32,6 +32,7 @@ use std::{
     sync::{Arc, OnceLock},
     task::{Context, Poll, ready},
     thread::{self},
+    time::{Duration, Instant},
 };
 use tokio::sync::{
     Mutex,
@@ -39,7 +40,7 @@ use tokio::sync::{
     oneshot,
 };
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, PartialEq)]
 struct Bounds {
     xmin: f64,
     xmax: f64,
@@ -58,6 +59,7 @@ struct InputCaptureState {
     /// bounds of the input capture area
     bounds: Bounds,
     displays: Vec<edge::Display>,
+    next_bounds_check: Instant,
     display_asleep: bool,
     resume_local: bool,
     /// current state of modifier keys
@@ -82,6 +84,7 @@ impl InputCaptureState {
             enter_position: None,
             bounds: Bounds::default(),
             displays: vec![],
+            next_bounds_check: Instant::now(),
             display_asleep: CGDisplay::main().is_asleep(),
             resume_local: false,
             modifier_state: Default::default(),
@@ -90,7 +93,16 @@ impl InputCaptureState {
         Ok(res)
     }
 
-    fn display_power_changed(&mut self, asleep: bool) -> Option<(Option<Position>, bool)> {
+    fn poll_display(&mut self, asleep: bool) -> Option<(Option<Position>, bool)> {
+        // Login can change the layout between the initial snapshot and
+        // callback registration. Recheck even if no notification arrives.
+        let now = Instant::now();
+        if !asleep && (self.display_asleep || now >= self.next_bounds_check) {
+            self.next_bounds_check = now + Duration::from_secs(1);
+            if let Err(e) = self.update_bounds() {
+                log::warn!("failed to refresh display bounds: {e}");
+            }
+        }
         if self.display_asleep == asleep {
             return None;
         }
@@ -125,7 +137,7 @@ impl InputCaptureState {
     fn update_bounds(&mut self) -> Result<(), MacosCaptureCreationError> {
         let active_ids =
             CGDisplay::active_displays().map_err(MacosCaptureCreationError::ActiveDisplays)?;
-        self.bounds = Bounds::default();
+        let previous = std::mem::take(&mut self.bounds);
         self.displays.clear();
         active_ids.iter().for_each(|d| {
             let bounds = CGDisplay::new(*d).bounds();
@@ -141,7 +153,9 @@ impl InputCaptureState {
             });
         });
 
-        log::debug!("Updated displays bounds: {0:?}", self.bounds);
+        if previous != self.bounds {
+            log::info!("display bounds: {:?}", self.bounds);
+        }
         Ok(())
     }
 
@@ -227,8 +241,6 @@ impl InputCaptureState {
                 // start.
                 if let Err(e) = self.update_bounds() {
                     log::warn!("failed to refresh display bounds: {e}");
-                } else {
-                    log::info!("display reconfigured: {:?}", self.bounds);
                 }
             }
         };
@@ -742,24 +754,19 @@ impl MacOSInputCapture {
                     _ = display_poll.tick() => {
                         let asleep = CGDisplay::main().is_asleep();
                         let mut state = state.lock().await;
-                        if let Some((captured, recenter)) = state.display_power_changed(asleep) {
+                        if let Some((captured, recenter)) = state.poll_display(asleep) {
                             log::info!("display power changed: asleep={asleep}; releasing capture");
                             if captured.is_some() {
                                 let _ = state.show_cursor();
                             }
-                            if !asleep {
-                                if let Err(e) = state.update_bounds() {
-                                    log::warn!("failed to refresh display bounds: {e}");
-                                }
-                                if recenter {
-                                    let bounds = CGDisplay::main().bounds();
-                                    let center = CGPoint::new(
-                                        bounds.origin.x + bounds.size.width / 2.0,
-                                        bounds.origin.y + bounds.size.height / 2.0,
-                                    );
-                                    if let Err(e) = CGDisplay::warp_mouse_cursor_position(center) {
-                                        log::warn!("failed to return cursor after display wake: {e:?}");
-                                    }
+                            if recenter {
+                                let bounds = CGDisplay::main().bounds();
+                                let center = CGPoint::new(
+                                    bounds.origin.x + bounds.size.width / 2.0,
+                                    bounds.origin.y + bounds.size.height / 2.0,
+                                );
+                                if let Err(e) = CGDisplay::warp_mouse_cursor_position(center) {
+                                    log::warn!("failed to return cursor after display wake: {e:?}");
                                 }
                             }
                             // Do not hold the callback's state lock while waiting on the stream.
@@ -1039,6 +1046,35 @@ mod display_power_tests {
     use super::*;
 
     #[test]
+    fn missed_layout_change_at_login_does_not_block_left_edge() {
+        let mut state = InputCaptureState::new().unwrap();
+        state.display_asleep = false;
+        state.active_clients.insert(Position::Left);
+        let left = state.bounds.xmin;
+        let displays = state.displays.clone();
+        // A monitor to the left disappeared before callback registration.
+        state.bounds.xmin -= 1920.0;
+        state.displays.push(edge::Display {
+            left: state.bounds.xmin,
+            right: left,
+            top: 0.0,
+            bottom: 1080.0,
+        });
+        let event = CGEvent::new_mouse_event(
+            CGEventSource::new(CGEventSourceStateID::Private).unwrap(),
+            CGEventType::MouseMoved,
+            CGPoint::new(left, 100.0),
+            core_graphics::event::CGMouseButton::Left,
+        )
+        .unwrap();
+        event.set_integer_value_field(EventField::MOUSE_EVENT_DELTA_X, -1);
+        assert_eq!(state.crossed(&event), None);
+        assert_eq!(state.poll_display(false), None);
+        assert_eq!(state.crossed(&event), Some(Position::Left));
+        assert_eq!(state.displays, displays);
+    }
+
+    #[test]
     fn sleep_releases_remote_capture_and_wake_returns_locally_once() {
         let mut state = InputCaptureState {
             active_clients: Lazy::new(HashSet::new),
@@ -1046,22 +1082,23 @@ mod display_power_tests {
             enter_position: Some(CGPoint::new(0.0, 100.0)),
             bounds: Bounds::default(),
             displays: vec![],
+            next_bounds_check: Instant::now(),
             display_asleep: false,
             resume_local: false,
             modifier_state: XMods::ShiftMask,
         };
-        assert_eq!(state.display_power_changed(false), None);
+        assert_eq!(state.poll_display(false), None);
         assert_eq!(
-            state.display_power_changed(true),
+            state.poll_display(true),
             Some((Some(Position::Left), false))
         );
         assert_eq!(state.current_pos, None);
         assert!(state.enter_position.is_none());
         assert_eq!(state.modifier_state, XMods::empty());
-        assert_eq!(state.display_power_changed(true), None);
-        assert_eq!(state.display_power_changed(false), Some((None, true)));
-        assert_eq!(state.display_power_changed(false), None);
-        assert_eq!(state.display_power_changed(true), Some((None, false)));
-        assert_eq!(state.display_power_changed(false), Some((None, false)));
+        assert_eq!(state.poll_display(true), None);
+        assert_eq!(state.poll_display(false), Some((None, true)));
+        assert_eq!(state.poll_display(false), None);
+        assert_eq!(state.poll_display(true), Some((None, false)));
+        assert_eq!(state.poll_display(false), Some((None, false)));
     }
 }
