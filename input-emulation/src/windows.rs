@@ -25,9 +25,10 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{XBUTTON1, XBUTTON2};
 
-use super::{Emulation, EmulationHandle};
+use super::{Backend, Emulation, EmulationHandle};
 
 mod hid;
+mod usbip;
 
 const DEFAULT_REPEAT_DELAY: Duration = Duration::from_millis(500);
 const DEFAULT_REPEAT_INTERVAL: Duration = Duration::from_millis(32);
@@ -35,18 +36,34 @@ const DEFAULT_REPEAT_INTERVAL: Duration = Duration::from_millis(32);
 pub(crate) struct WindowsEmulation {
     repeat_task: Option<AbortHandle>,
     hid_input: Option<hid::HidInput>,
+    usb_keyboard: Option<usbip::Keyboard>,
 }
 
 impl WindowsEmulation {
-    pub(crate) fn new(fakerinput: bool) -> Result<Self, WindowsEmulationCreationError> {
-        let hid_input = if fakerinput {
+    pub(crate) async fn new(backend: Backend) -> Result<Self, WindowsEmulationCreationError> {
+        let hid_input = if matches!(backend, Backend::WindowsFakerInput | Backend::WindowsUsbIp) {
             let input = hid::HidInput::open()?;
-            log::info!("FakerInput HID mouse and keyboard active (VID FE0F, PID 00FF)");
+            log::info!("FakerInput HID active (VID FE0F, PID 00FF)");
             Some(input)
         } else {
             None
         };
+        let usb_keyboard = if backend == Backend::WindowsUsbIp {
+            match usbip::Keyboard::attach().await {
+                Ok(keyboard) => {
+                    log::info!("USB/IP keyboard ready");
+                    Some(keyboard)
+                }
+                Err(error) => {
+                    log::warn!("USB/IP unavailable, using FakerInput: {error}");
+                    None
+                }
+            }
+        } else {
+            None
+        };
         Ok(Self {
+            usb_keyboard,
             repeat_task: None,
             hid_input,
         })
@@ -69,6 +86,19 @@ async fn retry_hid(mut send: impl FnMut() -> std::io::Result<bool>) -> std::io::
 #[async_trait]
 impl Emulation for WindowsEmulation {
     async fn consume(&mut self, event: Event, _: EmulationHandle) -> Result<(), EmulationError> {
+        if let (Some(usb), Event::Keyboard(key)) = (&mut self.usb_keyboard, event) {
+            match usb.consume(key) {
+                Ok(true) => {
+                    self.kill_repeat_task();
+                    return Ok(());
+                }
+                Ok(false) => {}
+                Err(error) => {
+                    log::warn!("USB/IP disconnected, using FakerInput: {error}");
+                    self.usb_keyboard = None;
+                }
+            }
+        }
         if let Some(input) = &mut self.hid_input {
             let handled = retry_hid(|| match event {
                 Event::Pointer(pointer) => input.consume_pointer(pointer).map(|()| true),
@@ -126,6 +156,9 @@ impl Emulation for WindowsEmulation {
 
     async fn terminate(&mut self) {
         self.kill_repeat_task();
+        if let Some(keyboard) = self.usb_keyboard.take() {
+            keyboard.close().await;
+        }
         if let Some(input) = &mut self.hid_input {
             if let Err(error) = input.release_all() {
                 log::warn!("FakerInput release on termination: {error}");

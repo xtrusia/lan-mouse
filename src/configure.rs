@@ -105,7 +105,10 @@ pub fn run(mut config: Config, args: ConfigureArgs) -> Result<(), ConfigureError
         names: config.authorized_fingerprints().into_values().collect(),
         clipboard: config.clipboard().is_some(),
         #[cfg(windows)]
-        fakerinput: config.emulation_backend() == Some(EmulationBackend::WindowsFakerInput),
+        fakerinput: matches!(
+            config.emulation_backend(),
+            Some(EmulationBackend::WindowsFakerInput | EmulationBackend::WindowsUsbIp)
+        ),
     };
     println!("{}", ascii_json(&summary));
     Ok(())
@@ -166,6 +169,9 @@ fn apply(config: &mut Config, args: ConfigureArgs) -> Result<bool, ConfigureErro
     }
     #[cfg(windows)]
     if let Some(fakerinput) = args.fakerinput {
+        if fakerinput && config.emulation_backend() == Some(EmulationBackend::WindowsUsbIp) {
+            return Ok(changed);
+        }
         config.set_emulation_backend(fakerinput.then_some(EmulationBackend::WindowsFakerInput));
         changed = true;
     }

@@ -252,6 +252,10 @@ pub enum EmulationBackend {
     #[serde(rename = "windows-fakerinput")]
     #[value(name = "windows-fakerinput")]
     WindowsFakerInput,
+    #[cfg(windows)]
+    #[serde(rename = "windows-usbip")]
+    #[value(name = "windows-usbip")]
+    WindowsUsbIp,
     #[cfg(target_os = "macos")]
     #[serde(rename = "macos")]
     MacOs,
@@ -274,6 +278,8 @@ impl From<EmulationBackend> for input_emulation::Backend {
             EmulationBackend::Windows => Self::Windows,
             #[cfg(windows)]
             EmulationBackend::WindowsFakerInput => Self::WindowsFakerInput,
+            #[cfg(windows)]
+            EmulationBackend::WindowsUsbIp => Self::WindowsUsbIp,
             #[cfg(target_os = "macos")]
             EmulationBackend::MacOs => Self::MacOs,
             EmulationBackend::Dummy => Self::Dummy,
@@ -296,6 +302,8 @@ impl Display for EmulationBackend {
             EmulationBackend::Windows => write!(f, "windows"),
             #[cfg(windows)]
             EmulationBackend::WindowsFakerInput => write!(f, "windows-fakerinput"),
+            #[cfg(windows)]
+            EmulationBackend::WindowsUsbIp => write!(f, "windows-usbip"),
             #[cfg(target_os = "macos")]
             EmulationBackend::MacOs => write!(f, "macos"),
             EmulationBackend::Dummy => write!(f, "dummy"),
@@ -675,4 +683,20 @@ impl Config {
 
         Ok(())
     }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn usbip_keyboard_is_opt_in() {
+    let args = Args::try_parse_from(["lan-mouse", "--emulation-backend", "windows-usbip"]).unwrap();
+    let config: ConfigToml = toml::from_str("emulation_backend = \"windows-usbip\"").unwrap();
+    assert_eq!(args.emulation_backend, config.emulation_backend);
+    let backend = input_emulation::Backend::from(config.emulation_backend.unwrap());
+    assert_eq!(backend.to_string(), "windows-usbip");
+    assert_eq!(
+        Args::try_parse_from(["lan-mouse"])
+            .unwrap()
+            .emulation_backend,
+        None
+    );
 }

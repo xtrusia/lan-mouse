@@ -534,6 +534,7 @@ The following sections detail the emulation and capture backends provided by lan
 - `x11`: Backend for X11 sessions.
 - `windows`: Backend for Windows.
 - `windows-fakerinput`: Optional Windows HID mouse and keyboard backend; requires the [FakerInput driver and configuration](#windows-hid-input-fakerinput).
+- `windows-usbip` (private testing only) routes keyboard input through a local [USB/IP keyboard](DOC.md#windows-usbip-keyboard) and uses FakerInput for mouse and media keys.
 - `macos`: Backend for MacOS.
 
 

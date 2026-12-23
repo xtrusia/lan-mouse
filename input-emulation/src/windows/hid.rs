@@ -153,13 +153,13 @@ impl Drop for HidInput {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum HidKey {
+pub(super) enum HidKey {
     Modifier(u8),
     Key(u8),
     Consumer(u32),
 }
 
-fn hid_key(key: u32) -> Option<HidKey> {
+pub(super) fn hid_key(key: u32) -> Option<HidKey> {
     let consumer = match Linux::try_from(key).ok()? {
         Linux::KeyNextsong => 1 << 0,
         Linux::KeyPrevioussong => 1 << 1,
@@ -201,14 +201,14 @@ fn hid_key(key: u32) -> Option<HidKey> {
 }
 
 #[derive(Clone, Default)]
-struct KeyboardState {
+pub(super) struct KeyboardState {
     modifiers: u8,
     keys: BTreeSet<u8>,
     consumer: u32,
 }
 
 impl KeyboardState {
-    fn update(&mut self, key: HidKey, down: bool) {
+    pub(super) fn update(&mut self, key: HidKey, down: bool) {
         match key {
             HidKey::Modifier(mask) => {
                 if down {
@@ -236,11 +236,18 @@ impl KeyboardState {
 
     fn report(&self) -> [u8; REPORT_SIZE] {
         let mut packet = [0; REPORT_SIZE];
-        packet[..4].copy_from_slice(&[0x40, 9, 1, self.modifiers]);
+        packet[..3].copy_from_slice(&[0x40, 9, 1]);
+        packet[3..11].copy_from_slice(&self.boot_report());
+        packet
+    }
+
+    pub(super) fn boot_report(&self) -> [u8; 8] {
+        let mut packet = [0; 8];
+        packet[0] = self.modifiers;
         if self.keys.len() > 6 {
-            packet[5..11].fill(1); // HID ErrorRollOver
+            packet[2..].fill(1); // HID ErrorRollOver
         } else {
-            for (slot, key) in packet[5..11].iter_mut().zip(&self.keys) {
+            for (slot, key) in packet[2..].iter_mut().zip(&self.keys) {
                 *slot = *key;
             }
         }

@@ -115,3 +115,11 @@ Input emulation tracks held mouse buttons per client and releases them when that
 With the signed FakerInput 0.1.1 driver installed, set `emulation_backend = "windows-fakerinput"` to send mouse movement, buttons, scrolling and supported keyboard keys through HID. Keyboard reports preserve left/right modifiers and up to six simultaneous ordinary keys; Windows handles key repeat. Media and volume keys use the driver's consumer report. Keys outside the driver's descriptor, including F13–F24 and dedicated Hangul/Hanja keys, retain the normal Windows input path.
 
 This mode requires the driver and fails to start if its control interface cannot be opened. Omit the setting or select `windows` to restore the default backend. Closing the backend releases its mouse buttons and keyboard keys. Stop clients using FakerInput before uninstalling it through its installer.
+
+### Windows USB/IP keyboard
+
+For private testing, set `emulation_backend = "windows-usbip"` on the Windows receiver and restart Lan Mouse. The backend requires FakerInput and looks for the [usbip-win2](https://github.com/vadimgrn/usbip-win2) client at `%ProgramFiles%\USBip\usbip.exe`. It uses [test ID 1209:0001](https://pid.codes/1209/0001/), which is not unique. Do not distribute devices with this ID.
+
+Lan Mouse opens one loopback connection to a virtual keyboard. The physical keyboard stays on the sender. The receiver waits for the client to attach and poll the keyboard before forwarding modifiers and up to six ordinary keys. Mouse and media input still use FakerInput. Leaving the screen releases held keys without disconnecting the virtual keyboard.
+
+Check the log for `USB/IP keyboard ready`. If attachment fails, the connection closes or the input queue fills, subsequent keyboard events use FakerInput until the backend restarts. Release and press any held keys again after a disconnect. To disable the experiment, restore `windows-fakerinput` and restart Lan Mouse.

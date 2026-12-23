@@ -403,7 +403,11 @@ fn should_reopen_hid(
     use std::error::Error;
     use windows::Win32::Foundation::ERROR_NO_MORE_ITEMS;
 
-    if backend != Some(input_emulation::Backend::WindowsFakerInput) {
+    use input_emulation::Backend;
+    if !matches!(
+        backend,
+        Some(Backend::WindowsFakerInput | Backend::WindowsUsbIp)
+    ) {
         return false;
     }
     // The same write can fail when sending neutral reports during reopen.
@@ -484,6 +488,7 @@ mod tests {
         let hid = Some(Backend::WindowsFakerInput);
         let recover = should_reopen_hid(hid, &failed(259));
         assert!(recover);
+        assert!(should_reopen_hid(Some(Backend::WindowsUsbIp), &failed(259)));
         assert!(!should_reopen_hid(hid, &failed(5)));
         assert!(!should_reopen_hid(Some(Backend::Windows), &failed(259)));
         let (tx, mut rx) = channel();

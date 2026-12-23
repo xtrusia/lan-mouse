@@ -46,6 +46,8 @@ pub enum Backend {
     Windows,
     #[cfg(windows)]
     WindowsFakerInput,
+    #[cfg(windows)]
+    WindowsUsbIp,
     #[cfg(target_os = "macos")]
     MacOs,
     Dummy,
@@ -66,6 +68,8 @@ impl Display for Backend {
             Backend::Windows => write!(f, "windows"),
             #[cfg(windows)]
             Backend::WindowsFakerInput => write!(f, "windows-fakerinput"),
+            #[cfg(windows)]
+            Backend::WindowsUsbIp => write!(f, "windows-usbip"),
             #[cfg(target_os = "macos")]
             Backend::MacOs => write!(f, "macos"),
             Backend::Dummy => write!(f, "dummy"),
@@ -92,9 +96,9 @@ impl InputEmulation {
             #[cfg(rdp)]
             Backend::Xdp => Box::new(xdg_desktop_portal::DesktopPortalEmulation::new().await?),
             #[cfg(windows)]
-            Backend::Windows => Box::new(windows::WindowsEmulation::new(false)?),
-            #[cfg(windows)]
-            Backend::WindowsFakerInput => Box::new(windows::WindowsEmulation::new(true)?),
+            Backend::Windows | Backend::WindowsFakerInput | Backend::WindowsUsbIp => {
+                Box::new(windows::WindowsEmulation::new(backend).await?)
+            }
             #[cfg(target_os = "macos")]
             Backend::MacOs => Box::new(macos::MacOSEmulation::new()?),
             Backend::Dummy => Box::new(dummy::DummyEmulation::new()),
