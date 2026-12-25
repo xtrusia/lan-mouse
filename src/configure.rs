@@ -42,6 +42,9 @@ pub struct ConfigureArgs {
     /// share the clipboard, enabled by default for a new device
     #[arg(long, value_name = "true|false")]
     pub clipboard: Option<bool>,
+    /// enable clipboard sharing in a specific role
+    #[arg(long, value_enum, conflicts_with = "clipboard")]
+    pub clipboard_mode: Option<ClipboardMode>,
     /// send input through the FakerInput driver
     #[cfg(windows)]
     #[arg(long, value_name = "true|false")]
@@ -72,6 +75,8 @@ struct Summary {
     /// names of all authorized devices
     names: Vec<String>,
     clipboard: bool,
+    clipboard_mode: Option<ClipboardMode>,
+    port: u16,
     #[cfg(windows)]
     fakerinput: bool,
 }
@@ -104,6 +109,8 @@ pub fn run(mut config: Config, args: ConfigureArgs) -> Result<(), ConfigureError
         devices: config.clients().into_iter().map(device).collect(),
         names: config.authorized_fingerprints().into_values().collect(),
         clipboard: config.clipboard().is_some(),
+        clipboard_mode: config.clipboard(),
+        port: config.port(),
         #[cfg(windows)]
         fakerinput: matches!(
             config.emulation_backend(),
@@ -132,7 +139,12 @@ fn ascii_json(value: &impl Serialize) -> String {
 /// returns whether something was changed
 fn apply(config: &mut Config, args: ConfigureArgs) -> Result<bool, ConfigureError> {
     let mut changed = false;
-    let mut clipboard = args.clipboard;
+    let mut mode = config.clipboard();
+    let default_mode = if cfg!(windows) {
+        ClipboardMode::Connect
+    } else {
+        ClipboardMode::Listen
+    };
     if let (Some(fingerprint), Some(pos)) = (args.fingerprint, args.position) {
         config.set_authorized_keys(HashMap::from([(
             fingerprint,
@@ -146,7 +158,7 @@ fn apply(config: &mut Config, args: ConfigureArgs) -> Result<bool, ConfigureErro
             active: true,
             enter_hook: None,
         }]);
-        clipboard = clipboard.or(Some(true));
+        mode = Some(default_mode);
         changed = true;
     } else if let Some(pos) = args.position {
         let mut clients = config.clients();
@@ -157,14 +169,13 @@ fn apply(config: &mut Config, args: ConfigureArgs) -> Result<bool, ConfigureErro
         config.set_clients(clients);
         changed = true;
     }
-    if let Some(clipboard) = clipboard {
-        // the Windows service only supports the connecting side
-        let mode = if cfg!(windows) {
-            ClipboardMode::Connect
-        } else {
-            ClipboardMode::Listen
-        };
-        config.set_clipboard(clipboard.then_some(mode));
+    if let Some(role) = args.clipboard_mode {
+        mode = Some(role);
+    } else if let Some(enabled) = args.clipboard {
+        mode = enabled.then_some(mode.unwrap_or(default_mode));
+    }
+    if mode != config.clipboard() {
+        config.set_clipboard(mode);
         changed = true;
     }
     #[cfg(windows)]

@@ -92,7 +92,7 @@ The listening side accepts TLS 1.3 connections on the TCP port with the same num
 
 Every 500 ms the connecting side sends either its new clipboard content or a poll, and the listening side answers with its own new content. If both clipboards changed in between, the connecting side wins. Content that was copied before the connection was established is not sent. Content that macOS applications mark as `org.nspasteboard.ConcealedType`, such as passwords, is not read. Clipboard content is never written to the log.
 
-The Windows service reads `clipboard` from its own configuration and runs the connecting side in a separate process with the privileges of the logged-in user. This process uses the certificate in `%LOCALAPPDATA%\lan-mouse`, which must be the one the other device has authorized, and logs to `clipboard.log` in the same directory. The service does not support `clipboard = "listen"`.
+The Windows service reads `clipboard` from its own configuration and runs either the listening or the connecting side in a separate process with the privileges of the logged-in user. This process uses the certificate in `%LOCALAPPDATA%\lan-mouse`, which must be the one the other device has authorized, and logs to `clipboard.log` in the same directory. For [two Windows PCs](README.md#two-windows-pcs), set one service to `clipboard = "listen"` and the other to `clipboard = "connect"`. The listener uses the port from the service configuration. Windows defaults to connecting when paired with a Mac.
 
 ### Pairing
 

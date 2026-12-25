@@ -70,7 +70,7 @@ Mouse movement, buttons, scrolling, modifiers and media keys use HID. Up to six 
 
 ### Clipboard sharing (macOS and Windows)
 
-This fork can share copied text and images between macOS and Windows. It is off by default. One device listens and the other one connects, so set one of these top-level options on each device:
+This fork can share copied text and images between two Windows PCs or between macOS and Windows. It is off by default. One device listens and the other one connects, so set one of these top-level options on each device:
 
 ```toml
 clipboard = "listen"   # accept connections from authorized devices
@@ -81,6 +81,23 @@ clipboard = "connect"  # connect to every client with activate_on_startup = true
 ```
 
 Both devices must list each other's fingerprint in `authorized_fingerprints`, and the listening device must accept TCP connections on the configured port (4242 by default). Restart Lan Mouse after changing the option. Text is limited to 8 MiB and PNG images to 16 MiB. Files are not shared. See [how clipboard sharing works](DOC.md#clipboard-sharing) for details.
+
+#### Two Windows PCs
+
+Use `lan-mouse.exe` and [install-windows.ps1](tools/install/install-windows.ps1) from the same build on both PCs. The graphical pairing window and the older `integrated-0.11.0-3` package are for Mac–Windows pairs.
+
+For a new pair, run `.\install-windows.ps1` in an administrator PowerShell on each PC. Exchange the displayed addresses and certificate fingerprints, choose opposite screen edges and enter `listen` on one PC and `connect` on the other at the clipboard prompt. Pairing replaces the existing device on each PC.
+
+If the two PCs already share input, keep their pairing and run just one command per PC from the extracted folder:
+
+```powershell
+# First PC
+.\install-windows.ps1 -Clipboard listen
+# Second PC
+.\install-windows.ps1 -Clipboard connect
+```
+
+Either PC can copy and paste. The installer allows inbound clipboard TCP traffic only on the listening PC for the configured peer addresses and Lan Mouse executable. Use `-Clipboard false` to disable sharing. To turn it back on, repeat the command for that PC.
 
 ### Android & IOS
 

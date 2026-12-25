@@ -1,6 +1,6 @@
 #Requires -RunAsAdministrator
 # Installs the lan-mouse.exe next to this script as a Windows service, connects
-# it to one Mac and starts it with Windows. Without parameters the script asks
+# it to one other device and starts it with Windows. Without parameters the script asks
 # for the other device.
 param(
     # connect to this device instead of the current one, several addresses are separated by commas
@@ -9,8 +9,8 @@ param(
     [string]$PeerName,
     # position of the other device: left, right, top or bottom
     [string]$Position,
-    # share the clipboard
-    [ValidateSet('true', 'false')][string]$Clipboard,
+    # On two Windows PCs use listen on one and connect on the other.
+    [ValidateSet('true', 'false', 'listen', 'connect')][string]$Clipboard,
     # send input through the FakerInput driver
     [ValidateSet('true', 'false')][string]$FakerInput,
     # do not ask for the other device
@@ -26,6 +26,7 @@ $installDir = Join-Path $env:ProgramFiles 'Lan Mouse UAC'
 $binary = Join-Path $installDir 'lan-mouse.exe'
 $command = '"' + $binary + '" win-svc'
 $ruleName = 'LanMouse-UAC-Mac-UDP4242'
+$clipboardRule = 'LanMouse-Clipboard-TCP'
 # the service reads its configuration and certificate from this directory
 $dataDir = 'C:\ProgramData\lan-mouse'
 $config = Join-Path $dataDir 'config.toml'
@@ -57,6 +58,7 @@ function Remove-LanMouse {
     & sc.exe delete $serviceName | Out-Null
     if ($LASTEXITCODE) { throw "Cannot delete the service $serviceName" }
     Remove-NetFirewallRule -Name $ruleName -ErrorAction SilentlyContinue
+    Remove-NetFirewallRule -Name $clipboardRule -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $binary
     if (-not (Get-ChildItem -LiteralPath $installDir)) { Remove-Item -LiteralPath $installDir }
 }
@@ -111,6 +113,8 @@ if (-not $PSBoundParameters.Count) {
     if ($PeerAddress) {
         $PeerFingerprint = Read-Host 'Fingerprint of the other device'
         $Position = Read-Host 'Position of the other device (left, right, top, bottom)'
+        $role = Read-Host 'Clipboard (Enter to connect, type listen on one PC for Windows to Windows, or false to disable)'
+        if ($role) { $Clipboard = $role }
     }
 }
 $options = @()
@@ -118,7 +122,11 @@ if ($PeerAddress) { $options += '--peer', $PeerAddress }
 if ($PeerFingerprint) { $options += '--fingerprint', $PeerFingerprint }
 if ($PeerName) { $options += '--name', $PeerName }
 if ($Position) { $options += '--position', $Position.ToLower() }
-if ($Clipboard) { $options += '--clipboard', $Clipboard.ToLower() }
+if ($Clipboard -in 'listen', 'connect') {
+    $options += '--clipboard-mode', $Clipboard.ToLower()
+} elseif ($Clipboard) {
+    $options += '--clipboard', $Clipboard.ToLower()
+}
 if ($FakerInput) { $options += '--fakerinput', $FakerInput.ToLower() }
 $backup = $null
 if ($options -and (Test-Path -LiteralPath $config)) {
@@ -134,9 +142,18 @@ try {
 if ($backup) { Write-Host "Previous configuration: $backup" }
 Copy-Item -LiteralPath $userCert -Destination $cert
 
+$addresses = @($configured.devices | ForEach-Object { $_.addresses } | Where-Object { $_ })
+# Only the listener needs inbound TCP. Limit it to the configured peer IPs.
+if (Get-NetFirewallRule -Name $clipboardRule -ErrorAction SilentlyContinue) {
+    Remove-NetFirewallRule -Name $clipboardRule
+}
+if ($configured.clipboard_mode -eq 'listen' -and $addresses.Count) {
+    New-NetFirewallRule -Name $clipboardRule -DisplayName $clipboardRule -Direction Inbound -Action Allow -Protocol TCP -LocalPort $configured.port -RemoteAddress $addresses -Program $binary -Profile Any | Out-Null
+}
+
 if ($service) { Stop-LanMouse }
 Copy-Item -LiteralPath $source -Destination $binary
-$addresses = @($configured.devices | ForEach-Object { $_.addresses })
+
 # an existing rule may contain more addresses, so only a new device replaces it
 $rule = Get-NetFirewallRule -Name $ruleName -ErrorAction SilentlyContinue
 if ($addresses -and ($PeerAddress -or -not $rule)) {

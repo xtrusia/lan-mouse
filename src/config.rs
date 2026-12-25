@@ -63,7 +63,7 @@ struct ConfigToml {
 }
 
 /// Clipboard sharing needs one listening and one connecting side.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, ValueEnum)]
 #[serde(rename_all = "lowercase")]
 pub enum ClipboardMode {
     /// accept connections from authorized devices
@@ -151,8 +151,11 @@ pub enum Command {
 #[cfg(windows)]
 #[derive(clap::Args, Clone, Debug, Eq, PartialEq)]
 pub struct ClipboardAgentArgs {
+    /// TCP port from the service configuration (not the user profile)
+    #[arg(long, conflicts_with = "peers")]
+    pub listen: Option<u16>,
     /// addresses of one peer, separated by commas
-    #[arg(long = "peer", required = true)]
+    #[arg(long = "peer", required_unless_present = "listen")]
     pub peers: Vec<String>,
     /// certificate fingerprints of accepted peers
     #[arg(long = "fingerprint", required = true)]
@@ -164,6 +167,9 @@ impl Display for ClipboardAgentArgs {
     /// command line including the name of the subcommand
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "clipboard-agent")?;
+        if let Some(port) = self.listen {
+            write!(f, " --listen {port}")?;
+        }
         for peer in &self.peers {
             write!(f, " --peer \"{peer}\"")?;
         }
@@ -413,18 +419,36 @@ const DEFAULT_RELEASE_KEYS: [scancode::Linux; 4] =
 #[cfg(windows)]
 pub(crate) fn clipboard_agent_args(path: &Path) -> Result<Option<ClipboardAgentArgs>, ConfigError> {
     let config = ConfigToml::new(path)?;
-    if config.clipboard != Some(ClipboardMode::Connect) {
+    let Some(mode) = config.clipboard else {
+        return Ok(None);
+    };
+    let fingerprints = config.authorized_fingerprints.unwrap_or_default();
+    if fingerprints.is_empty() {
         return Ok(None);
     }
-    let clients = config.clients.into_iter().flatten().map(ConfigClient::from);
-    let peers = clients
-        .filter(|c| c.active)
-        .map(|c| c.addresses().join(","));
-    let fingerprints = config.authorized_fingerprints.unwrap_or_default();
-    Ok(Some(ClipboardAgentArgs {
-        peers: peers.collect(),
+    let mut args = ClipboardAgentArgs {
+        listen: None,
+        peers: Vec::new(),
         fingerprints: fingerprints.into_keys().collect(),
-    }))
+    };
+    match mode {
+        ClipboardMode::Listen => args.listen = Some(config.port.unwrap_or(DEFAULT_PORT)),
+        ClipboardMode::Connect => {
+            args.peers = config
+                .clients
+                .into_iter()
+                .flatten()
+                .map(ConfigClient::from)
+                .filter(|c| c.active)
+                .map(|c| c.addresses().join(","))
+                .filter(|p| !p.is_empty())
+                .collect();
+            if args.peers.is_empty() {
+                return Ok(None);
+            }
+        }
+    }
+    Ok(Some(args))
 }
 
 impl Config {
@@ -699,4 +723,47 @@ fn usbip_keyboard_is_opt_in() {
             .emulation_backend,
         None
     );
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn service_starts_a_clipboard_listener_without_outgoing_peers() {
+    let path = env::temp_dir().join(format!("lan-mouse-listener-{}.toml", std::process::id()));
+    let fingerprint = ["ab"; 32].join(":");
+    let mut file = File::create_new(&path).unwrap();
+    writeln!(
+        file,
+        "clipboard = \"listen\"\nport = 4567\n[authorized_fingerprints]\n\"{fingerprint}\" = \"PC\""
+    )
+    .unwrap();
+    drop(file);
+    let args = clipboard_agent_args(&path);
+    fs::remove_file(path).unwrap();
+    let args = args
+        .unwrap()
+        .expect("a listener must run in the user session");
+    assert_eq!(
+        args.to_string(),
+        format!("clipboard-agent --listen 4567 --fingerprint \"{fingerprint}\"")
+    );
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn clipboard_agent_needs_one_role_and_an_authorized_peer() {
+    let parse = |args: &[&str]| {
+        Args::try_parse_from(
+            ["lan-mouse", "clipboard-agent"]
+                .into_iter()
+                .chain(args.iter().copied()),
+        )
+    };
+    let peer = ["--peer", "192.0.2.1:4242"];
+    let listener = ["--listen", "4242"];
+    let auth = ["--fingerprint", "authorized"];
+    assert!(parse(&[listener, auth].concat()).is_ok());
+    assert!(parse(&[peer, auth].concat()).is_ok());
+    assert!(parse(&[listener, peer, auth].concat()).is_err());
+    assert!(parse(&listener).is_err());
+    assert!(parse(&auth).is_err());
 }

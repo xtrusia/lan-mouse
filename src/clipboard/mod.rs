@@ -163,9 +163,13 @@ pub fn run_agent(
         .map_err(|e| ClipboardError::Backend(format!("{:?}: {e}", config.cert_path())))?;
     let authorized = args.fingerprints.into_iter().map(|f| (f, String::new()));
     let authorized = Arc::new(std::sync::RwLock::new(authorized.collect()));
-    for peer in args.peers {
-        let addresses = peer.split(',').map(str::to_owned).collect();
-        connect(addresses, &cert, authorized.clone())?;
+    if let Some(port) = args.listen {
+        listen(port, &cert, authorized)?;
+    } else {
+        for peer in args.peers {
+            let addresses = peer.split(',').map(str::to_owned).collect();
+            connect(addresses, &cert, authorized.clone())?;
+        }
     }
     loop {
         thread::park();
