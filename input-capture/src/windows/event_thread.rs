@@ -650,29 +650,18 @@ fn to_key_event(wparam: WPARAM, lparam: LPARAM) -> Option<KeyboardEvent> {
     };
     log::trace!("windows_scan: {linux_scan_code:?}");
     let scan_code = linux_scan_code as u32;
-    match wparam {
-        WPARAM(p) if p == WM_KEYDOWN as usize => Some(KeyboardEvent::Key {
-            time: 0,
-            key: scan_code,
-            state: 1,
-        }),
-        WPARAM(p) if p == WM_KEYUP as usize => Some(KeyboardEvent::Key {
-            time: 0,
-            key: scan_code,
-            state: 0,
-        }),
-        WPARAM(p) if p == WM_SYSKEYDOWN as usize => Some(KeyboardEvent::Key {
-            time: 0,
-            key: scan_code,
-            state: 1,
-        }),
-        WPARAM(p) if p == WM_SYSKEYUP as usize => Some(KeyboardEvent::Key {
-            time: 0,
-            key: scan_code,
-            state: 0,
-        }),
-        _ => None,
-    }
+    let state = match wparam.0 as u32 {
+        WM_KEYDOWN | WM_SYSKEYDOWN => 1,
+        WM_KEYUP | WM_SYSKEYUP => 0,
+        _ => return None,
+    };
+    Some(KeyboardEvent::Key {
+        // The receiver uses the hook timestamp for tap duration. Synthetic
+        // releases on capture loss have no timestamp.
+        time: kybrdllhookstruct.time,
+        key: scan_code,
+        state,
+    })
 }
 
 fn to_mouse_event(wparam: WPARAM, lparam: LPARAM) -> Option<PointerEvent> {
@@ -751,6 +740,26 @@ mod desktop_tests {
     use super::*;
     use windows::Win32::System::StationsAndDesktops::{CreateDesktopW, OpenDesktopW};
     use windows::core::HSTRING;
+
+    #[test]
+    fn right_alt_keeps_hook_time_and_extended_scan_code() {
+        let hook = KBDLLHOOKSTRUCT {
+            scanCode: 0x38,
+            flags: LLKHF_EXTENDED,
+            time: 1234,
+            ..Default::default()
+        };
+        for (message, state) in [(WM_SYSKEYDOWN, 1), (WM_SYSKEYUP, 0), (WM_KEYUP, 0)] {
+            assert_eq!(
+                to_key_event(WPARAM(message as usize), LPARAM(&hook as *const _ as isize)),
+                Some(KeyboardEvent::Key {
+                    time: 1234,
+                    key: Linux::KeyRightalt as u32,
+                    state
+                })
+            );
+        }
+    }
 
     #[test]
     fn capture_hooks_follow_desktop_and_restore() {

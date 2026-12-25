@@ -1,3 +1,5 @@
+mod language;
+
 use super::{Emulation, EmulationHandle, error::EmulationError};
 use async_trait::async_trait;
 use bitflags::bitflags;
@@ -43,6 +45,7 @@ pub(crate) struct MacOSEmulation {
     button_click_state: i64,
     /// current modifier state
     modifier_state: Rc<Cell<XMods>>,
+    language_tap: language::LanguageTap,
     /// notify to cancel key repeats
     notify_repeat_task: Arc<Notify>,
 }
@@ -72,6 +75,7 @@ impl MacOSEmulation {
             previous_button_click: None,
             button_click_state: 0,
             repeat_task: None,
+            language_tap: Default::default(),
             notify_repeat_task: Arc::new(Notify::new()),
             modifier_state: Rc::new(Cell::new(XMods::empty())),
         })
@@ -316,9 +320,13 @@ impl Emulation for MacOSEmulation {
     async fn consume(
         &mut self,
         event: Event,
-        _handle: EmulationHandle,
+        handle: EmulationHandle,
     ) -> Result<(), EmulationError> {
         log::trace!("{event:?}");
+        let idle = self.repeat_task.is_none()
+            && self.pressed_buttons.is_empty()
+            && (self.modifier_state.get() - XMods::LockMask).is_empty();
+        let switch = self.language_tap.observe(event, handle, idle);
         match event {
             Event::Pointer(pointer_event) => {
                 match pointer_event {
@@ -468,6 +476,12 @@ impl Emulation for MacOSEmulation {
                     key,
                     state,
                 } => {
+                    if key == scancode::Linux::KeyHanguel as u32 {
+                        if switch {
+                            language::toggle();
+                        }
+                        return Ok(());
+                    }
                     let code = match KeyMap::from_key_mapping(KeyMapping::Evdev(key as u16)) {
                         Ok(k) => k.mac as CGKeyCode,
                         Err(_) => {
@@ -478,6 +492,18 @@ impl Emulation for MacOSEmulation {
                     let is_modifier = update_modifiers(&self.modifier_state, key, state);
                     if is_modifier {
                         modifier_event(self.event_source.clone(), self.modifier_state.get());
+                    }
+                    if key == scancode::Linux::KeyRightalt as u32 {
+                        key_event(
+                            self.event_source.clone(),
+                            code,
+                            state,
+                            self.modifier_state.get(),
+                        );
+                        if switch {
+                            language::toggle();
+                        }
+                        return Ok(());
                     }
                     match state {
                         // pressed

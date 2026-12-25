@@ -55,6 +55,10 @@ Most current desktop environments and operating systems are fully supported, thi
 
 For more detailed information about os support see [Detailed OS Support](#detailed-os-support)
 
+### Korean input on a Mac
+
+When controlling a Mac from Windows, tap right Alt by itself for up to 350 ms to switch between the enabled Korean and English input sources. Hold it or combine it with another key to use Option. The Mac uses the input sources selected by macOS for each language and leaves other input sources unchanged. This requires both devices to run build 4 or later. Local Mac keyboard shortcuts do not change.
+
 ### Windows HID input (FakerInput)
 
 This fork includes an optional `windows-fakerinput` backend that sends mouse and keyboard input through HID for applications that reject Win32-injected input.
