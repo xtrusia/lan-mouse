@@ -24,5 +24,9 @@ for size in 16 32 128 256 512; do
 done
 iconutil -c icns -o "$resources/icon.icns" "$iconset"
 
-codesign --force --sign - "$resources/lan-mouse"
-codesign --force --sign - "$app"
+# Publish this exact embedded executable in the terminal archive too.
+identity=${LAN_MOUSE_SIGN_IDENTITY:--}
+codesign --force --sign "$identity" --timestamp=none --identifier local.lan-mouse-daemon "$resources/lan-mouse"
+codesign --force --sign "$identity" --timestamp=none "$app"
+codesign --verify --strict "$resources/lan-mouse"
+codesign --verify --strict "$app"

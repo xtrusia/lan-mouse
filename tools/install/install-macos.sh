@@ -96,6 +96,17 @@ prepare_program() {
     cp "$source" "$program.new"
     chmod 755 "$program.new"
     xattr -d com.apple.quarantine "$program.new" 2>/dev/null || true
+    # Previous ad-hoc builds have only a per-build hash. Once the daemon
+    # has a signing identity, verify continuity before stopping it.
+    if [ -f "$program" ]; then
+        local requirement
+        requirement=$(codesign -dr- "$program" 2>&1 | sed -n 's/^designated => //p') ||
+            fail "cannot read the installed daemon signature"
+        if [[ "$requirement" == 'identifier "local.lan-mouse-daemon" and '* ]]; then
+            codesign --verify --strict -R="$requirement" "$program.new" ||
+                fail "the update does not match the installed Lan Mouse signing identity"
+        fi
+    fi
     "$program.new" --version >/dev/null || fail "this binary does not run on this Mac"
 }
 
