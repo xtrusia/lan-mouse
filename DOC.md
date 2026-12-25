@@ -98,7 +98,9 @@ The Windows service reads `clipboard` from its own configuration and runs either
 
 The setup windows in `tools/setup` run `lan-mouse pair`, which finds the other device and exchanges the certificate fingerprints. Afterwards they pass the result to the install script, which changes the configuration with `lan-mouse configure`.
 
-Windows sends a UDP broadcast to port 4243 every second and the Mac answers it. Windows also opens the TLS 1.3 connection to the same TCP port, if necessary because the Mac asked for it in its answer, so that Windows needs no firewall rule for pairing. Pairing is only possible while both windows are open.
+By default Windows sends a UDP broadcast to port 4243 every second and the Mac answers it. Windows opens a TLS 1.3 connection on the same TCP port regardless of which device requested pairing.
+
+For a Windows pair, one setup window runs `pair --listen` and answers in place of the Mac. While listening, the installer allows TCP and UDP on port 4243 for the setup copy of `lan-mouse.exe` from the local subnet. Leaving that mode closes the helper’s input and removes its two rules. On confirmation, the listener gets `-Clipboard listen` and the other PC gets `-Clipboard connect`. Either PC can initiate pairing.
 
 At this point both sides accept any certificate. The six digit code shows whether somebody relays the connection: it is a hash of both certificate fingerprints and of one random number from each side. The connecting side first sends only a hash of its number, so nobody can search for numbers that result in equal codes. Nothing is saved before both users have confirmed the code. Beacons are not authenticated, so only addresses that the other device also sent over this connection are saved.
 

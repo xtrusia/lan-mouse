@@ -15,6 +15,10 @@ param(
     [ValidateSet('true', 'false')][string]$FakerInput,
     # do not ask for the other device
     [switch]$KeepConfiguration,
+    # keep the standalone settings window available from Start
+    [string]$SetupPath,
+    # allow local pairing while the setup window holds stdin open
+    [switch]$PairingWindow,
     [switch]$Uninstall
 )
 $ErrorActionPreference = 'Stop'
@@ -34,6 +38,33 @@ $cert = Join-Path $dataDir 'lan-mouse.pem'
 # the clipboard process of the logged-in user reads the same certificate here
 $userDir = Join-Path $env:LOCALAPPDATA 'lan-mouse'
 $userCert = Join-Path $userDir 'lan-mouse.pem'
+
+if ($PairingWindow) {
+    $rules = @()
+    try {
+        foreach ($protocol in 'UDP', 'TCP') {
+            $rules += New-NetFirewallRule -DisplayName "Lan Mouse Setup ($protocol)" -Direction Inbound -Action Allow `
+                -Program $source -Protocol $protocol -LocalPort 4243 -RemoteAddress LocalSubnet
+        }
+        Write-Output 'READY'
+        [void][Console]::ReadLine()
+    } finally {
+        foreach ($rule in $rules) { Remove-NetFirewallRule -InputObject $rule }
+    }
+    return
+}
+
+function Install-SetupWindow {
+    $setup = Join-Path $installDir 'Lan Mouse Setup.exe'
+    if ($SetupPath -ne $setup) {
+        Copy-Item -LiteralPath $SetupPath -Destination $setup -Force
+    }
+    $programs = [Environment]::GetFolderPath('CommonPrograms')
+    $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $programs 'Lan Mouse Setup.lnk'))
+    $shortcut.TargetPath = $setup
+    $shortcut.WorkingDirectory = $installDir
+    $shortcut.Save()
+}
 
 function Get-InputPortOwner {
     Get-NetUDPEndpoint -LocalPort $port -ErrorAction SilentlyContinue | ForEach-Object { Get-Process -Id $_.OwningProcess }
@@ -171,4 +202,5 @@ if ($service) {
         throw
     }
 }
+if ($SetupPath) { Install-SetupWindow }
 Write-Host "Lan Mouse is running and starts with Windows. Logs: $dataDir"

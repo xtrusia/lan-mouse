@@ -57,7 +57,7 @@ For more detailed information about os support see [Detailed OS Support](#detail
 
 ### Copy and paste shortcuts
 
-With build 4 on both computers, use Ctrl+C and Ctrl+V on a Windows keyboard when controlling a Mac. On a Mac keyboard use Command+C and Command+V when controlling Windows. Lan Mouse translates the modifier for these two shortcuts. Windows-to-Windows Win+V still opens clipboard history. In a Mac terminal, remote Ctrl+C now copies instead of sending an interrupt.
+With build 4 or later on both computers, use Ctrl+C and Ctrl+V on a Windows keyboard when controlling a Mac. On a Mac keyboard use Command+C and Command+V when controlling Windows. Lan Mouse translates the modifier for these two shortcuts. Windows-to-Windows Win+V still opens clipboard history. In a Mac terminal, remote Ctrl+C now copies instead of sending an interrupt.
 
 ### Korean input on a Mac
 
@@ -78,7 +78,7 @@ Mouse movement, buttons, scrolling, modifiers and media keys use HID. Up to six 
 
 ### Clipboard sharing (macOS and Windows)
 
-This fork can share copied text and images between two Windows PCs or between macOS and Windows. It is off by default. One device listens and the other one connects, so set one of these top-level options on each device:
+This fork can share copied text and images between two Windows PCs or between macOS and Windows. The setup windows enable sharing when you pair. For manual configuration it is off by default. Set one of these top-level options on each device:
 
 ```toml
 clipboard = "listen"   # accept connections from authorized devices
@@ -92,7 +92,14 @@ Both devices must list each other's fingerprint in `authorized_fingerprints`, an
 
 #### Two Windows PCs
 
-Use `lan-mouse.exe` and [install-windows.ps1](tools/install/install-windows.ps1) from the same build on both PCs. The graphical pairing window and the older `integrated-0.11.0-3` package are for Mac–Windows pairs.
+Open [Lan Mouse Setup](https://github.com/xtrusia/lan-mouse/releases/tag/integrated-0.11.0-5) on both PCs. For a new pair, choose **Accept connections on this PC** on one PC only. On the other PC, select **Connect** next to its name. Compare the six digits, choose the screen position and confirm on both PCs. Setup assigns both clipboard roles automatically.
+
+If the PCs already share input, keep the pairing. Under **Share clipboard**, select **Accept connections on this PC** on one PC and **Connect to other computer** on the other. Choose **Apply** on each PC where you changed a setting. Either PC can copy and paste.
+
+<details>
+<summary>PowerShell alternative</summary>
+
+Use `lan-mouse.exe` and [install-windows.ps1](tools/install/install-windows.ps1) from the same build on both PCs.
 
 For a new pair, run `.\install-windows.ps1` in an administrator PowerShell on each PC. Exchange the displayed addresses and certificate fingerprints, choose opposite screen edges and enter `listen` on one PC and `connect` on the other at the clipboard prompt. Pairing replaces the existing device on each PC.
 
@@ -105,7 +112,8 @@ If the two PCs already share input, keep their pairing and run just one command 
 .\install-windows.ps1 -Clipboard connect
 ```
 
-Either PC can copy and paste. The installer allows inbound clipboard TCP traffic only on the listening PC for the configured peer addresses and Lan Mouse executable. Use `-Clipboard false` to disable sharing. To turn it back on, repeat the command for that PC.
+The installer allows inbound clipboard TCP traffic only on the listening PC for the configured peer addresses and Lan Mouse executable. Use `-Clipboard false` to disable sharing. To turn it back on, repeat the command for that PC.
+</details>
 
 ### Android & IOS
 
@@ -166,16 +174,16 @@ dnf install lan-mouse
 <details>
     <summary>MacOS and Windows with clipboard sharing (this fork)</summary>
 
-The [prerelease](https://github.com/xtrusia/lan-mouse/releases/tag/integrated-0.11.0-4) has a setup window for Apple Silicon Macs and one for Windows x64. They connect one Mac and one Windows device, enable [clipboard sharing](#clipboard-sharing-macos-and-windows) and start Lan Mouse automatically.
+The [prerelease](https://github.com/xtrusia/lan-mouse/releases/tag/integrated-0.11.0-5) has a setup window for Apple Silicon Macs and one for Windows x64. They connect a Mac and a Windows PC or [two Windows PCs](#two-windows-pcs), enable [clipboard sharing](#clipboard-sharing-macos-and-windows) and start Lan Mouse automatically.
 
-1. Download and open `lan-mouse-setup-macos-arm64.zip` on the Mac and `lan-mouse-setup-windows-x86_64.exe` on Windows. Both are not signed by a registered developer: on the Mac choose "Open Anyway" under System Settings > Privacy & Security, on Windows "More info" and "Run anyway".
+1. For a Mac and a Windows PC, unpack `lan-mouse-setup-macos-arm64.zip` and move **Lan Mouse Setup** to Applications. Open the app and run `lan-mouse-setup-windows-x86_64.exe` on Windows. Both are not signed by a registered developer: on the Mac choose "Open Anyway" under System Settings > Privacy & Security, on Windows "More info" and "Run anyway".
 2. Allow local network access when macOS asks. The devices find each other while both windows are open. If they do not, enter the address shown on the Mac in the Windows window.
 3. Connect from either device, compare the number on both screens, choose the position of the other device and confirm on both.
 4. Enable `lan-mouse` under Privacy & Security > Accessibility when the window on the Mac asks for it.
 
 Build 4 uses a dedicated self-signed identity for the Mac daemon. When migrating from an older ad-hoc build, you may have to remove the old Accessibility entry and grant access once. Later updates check the installed signing requirement before stopping the daemon. The build is not notarized by Apple.
 
-Open the window again to see whether the devices are connected, to change the settings, to update, or to remove Lan Mouse. A new connection replaces the previous one and keeps all other settings.
+Reopen **Lan Mouse Setup** from Applications on Mac or Start on Windows. Choose a screen edge and clipboard setting, then select **Apply** to restart sharing once. **Cancel** discards pending changes. For an update, open the downloaded build and select **Update** to keep your pairing. **Change computer** replaces the old pairing when you confirm. Removing the service keeps your settings and the setup window for reinstallation.
 
 - MacOS: the program runs as the LaunchAgent `local.lan-mouse-daemon`.
 - Windows: the program runs as the [service](tools/windows-service/README.md) `lan-mouse`, which also controls UAC prompts, and reads `C:\ProgramData\lan-mouse\config.toml`. The firewall accepts input only from the address of the other device. If the FakerInput driver is installed, input is sent through it.
@@ -187,7 +195,7 @@ The windows use one install script for each system, which also work in a termina
 MacOS:
 ```sh
 mkdir -p ~/Downloads/lan-mouse && cd ~/Downloads/lan-mouse
-url=https://github.com/xtrusia/lan-mouse/releases/download/integrated-0.11.0-4
+url=https://github.com/xtrusia/lan-mouse/releases/download/integrated-0.11.0-5
 curl -fLO $url/lan-mouse-macos-arm64.tar.gz -fLO $url/install-macos.sh
 tar -xzf lan-mouse-macos-arm64.tar.gz
 bash install-macos.sh
@@ -196,7 +204,7 @@ bash install-macos.sh
 Windows, in a PowerShell window opened with "Run as administrator":
 ```powershell
 $ProgressPreference = 'SilentlyContinue'
-$url = 'https://github.com/xtrusia/lan-mouse/releases/download/integrated-0.11.0-4'
+$url = 'https://github.com/xtrusia/lan-mouse/releases/download/integrated-0.11.0-5'
 mkdir -Force "$HOME\Downloads\lan-mouse" | Set-Location
 iwr -UseBasicParsing "$url/lan-mouse-windows-x86_64.zip" -OutFile lan-mouse.zip
 iwr -UseBasicParsing "$url/install-windows.ps1" -OutFile install-windows.ps1

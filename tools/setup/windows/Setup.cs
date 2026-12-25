@@ -1,4 +1,4 @@
-// Window that pairs this Windows device with a Mac, installs Lan Mouse and
+// Window that pairs this Windows device with a Mac or PC, installs Lan Mouse and
 // changes its settings. `lan-mouse pair`, `lan-mouse configure` and
 // install-windows.ps1 do the work, they are embedded in this program.
 //
@@ -228,12 +228,14 @@ class SetupWindow
     readonly DispatcherTimer timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
     readonly bool hasFakerInput;
 
-    Child pairing;
+    Child pairing, pairingRules;
+    bool listening;
     string connectingTo; // id of the device
     string deviceName = ""; // of the connection attempt
     bool choosesPosition;
     bool installing;
-    bool updating; // controls are changed by the program
+    bool updateAvailable;
+    Json saved;
     string peerName = "";
     bool hasDevice;
     string connection = "";
@@ -258,11 +260,11 @@ class SetupWindow
         hasFakerInput = HasFakerInput();
 
         Text("FindTitle", T("연결할 컴퓨터", "Connect a computer"));
-        Text("SearchingText", T("맥에서도 Lan Mouse Setup을 여세요.", "Open Lan Mouse Setup on the Mac, too."));
-        Text("AddressHint", T("목록에 없으면 맥 창에 보이는 주소를 입력하세요.", "Not listed? Enter the address shown on the Mac."));
+        Text("AddressHint", T("목록에 없으면 상대 컴퓨터에 표시된 주소를 입력하세요.", "Not listed? Enter the address shown on the other computer."));
         Text("PortInUseText", T("다른 Lan Mouse가 이미 실행 중입니다. 그 프로그램을 종료한 뒤 다시 시도하세요.",
             "Another Lan Mouse is already running. Quit it and try again."));
-        AutomationProperties.SetName(Find<TextBox>("Address"), T("맥의 주소", "Address of the Mac"));
+        AutomationProperties.SetName(Find<TextBox>("Address"), T("상대 컴퓨터 주소", "Other computer's address"));
+        Button("SwitchRole", "", () => { StopSearch(); listening = !listening; ShowMessage(null); Search(); });
         Button("PortInUseRetry", T("다시 시도", "Try Again"), Search);
         Button("AddressFind", T("찾기", "Find"), FindAddress);
         Button("FindCancel", T("취소", "Cancel"), () => { ShowMessage(null); ShowSettings(); });
@@ -270,11 +272,21 @@ class SetupWindow
         Button("CodeYes", T("같습니다", "Yes, connect"), Accept);
         Button("WaitCancel", T("취소", "Cancel"), CancelPairing);
         Button("Remove", T("제거…", "Remove…"), Uninstall);
-        Button("Update", T("업데이트", "Update"), () => Install("", NoVariables));
-        Button("ConnectOther", T("다른 컴퓨터 연결", "Connect Another Computer"), () => { ShowMessage(null); Search(); });
-        settingsPicker.Changed += side => Install("-Position " + side, NoVariables);
-        Option("Clipboard", T("클립보드 공유", "Share the clipboard"), "-Clipboard ");
-        Option("FakerInput", T("FakerInput 드라이버로 입력", "Send input through the FakerInput driver"), "-FakerInput ");
+        Button("Apply", "", () => Install(Changes(), NoVariables));
+        Button("Discard", T("취소", "Cancel"), () => ShowOptions(saved));
+        Button("ConnectOther", T("다른 컴퓨터 연결", "Change computer"), () => { ShowMessage(null); Search(); });
+        settingsPicker.Changed += side => RefreshApply();
+        var clipboard = Find<ComboBox>("Clipboard");
+        var label = T("클립보드 공유", "Share clipboard");
+        Text("ClipboardLabel", label);
+        AutomationProperties.SetName(clipboard, label);
+        clipboard.Items.Add(T("끔", "Off"));
+        clipboard.Items.Add(T("다른 컴퓨터에 연결", "Connect to other computer"));
+        clipboard.Items.Add(T("이 PC에서 연결 받기", "Accept connections on this PC"));
+        clipboard.SelectionChanged += delegate { RefreshApply(); };
+        var faker = Find<CheckBox>("FakerInput");
+        faker.Content = T("FakerInput 드라이버로 입력", "Use the FakerInput driver");
+        faker.Click += delegate { RefreshApply(); };
         Find<TextBox>("Address").GotFocus += delegate { Find<Button>("AddressFind").IsDefault = true; };
         Find<TextBox>("Address").LostFocus += delegate { Find<Button>("AddressFind").IsDefault = false; };
         timer.Tick += delegate { UpdateStatus(); };
@@ -322,18 +334,6 @@ class SetupWindow
         Find<Button>(name).Click += delegate { action(); };
     }
 
-    void Option(string name, string text, string parameter)
-    {
-        var box = Find<CheckBox>(name);
-        box.Content = text;
-        RoutedEventHandler changed = delegate
-        {
-            if (!updating) Install(parameter + (box.IsChecked == true ? "true" : "false"), NoVariables);
-        };
-        box.Checked += changed;
-        box.Unchecked += changed;
-    }
-
     void Show(string name, bool visible)
     {
         Find<UIElement>(name).Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
@@ -372,20 +372,58 @@ class SetupWindow
             return;
         }
         connectingTo = null;
+        Show("ManualAddress", !listening);
+        Show("LocalAddress", listening);
+        Text("LocalAddress", "");
+        Text("FindHint", IsInstalled && hasDevice
+            ? T("새 연결을 확인하면 기존 연결이 교체됩니다.", "Pairing a new computer replaces the current one.")
+            : T("두 컴퓨터에서 Lan Mouse Setup을 여세요.", "Open Lan Mouse Setup on both computers."));
+        Text("SearchingText", listening ? T("다른 PC에서 이 PC를 선택하세요.", "Select this PC on the other computer.")
+            : T("주변 컴퓨터 찾는 중…", "Looking for computers…"));
+        Text("ListenHint", listening
+            ? T("이 창이 열려 있는 동안 같은 네트워크의 PC가 연결을 요청할 수 있습니다.",
+                "Nearby PCs on this network can request pairing while this window is open.")
+            : T("Windows PC 두 대라면 한쪽에서만 아래 버튼을 누르세요.",
+                "For two Windows PCs, press the button below on one PC only."));
+        Find<Button>("SwitchRole").Content = listening ? T("검색으로 돌아가기", "Back to search")
+            : T("이 PC에서 연결 받기", "Accept connections on this PC");
         ShowDevices(new object[0]);
         Show("FindCancel", IsInstalled);
         ShowPage("FindPage");
-        if (pairing != null) return;
+        if (listening)
+        {
+            // Only the listening PC needs inbound discovery and pairing traffic.
+            Child rules = null;
+            rules = new Child("powershell.exe",
+                "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"" + Files.Script + "\" -PairingWindow",
+                Encoding.UTF8, NoVariables,
+                line => { if (rules == pairingRules && line == "READY") StartPairing(); },
+                status =>
+                {
+                    if (rules != pairingRules) return;
+                    StopSearch();
+                    listening = false;
+                    Search();
+                    ShowMessage(T("연결을 받을 수 없습니다. 다른 PC에서 연결 받기를 선택하세요.",
+                        "Cannot accept connections. Try accepting on the other PC."));
+                });
+            pairingRules = rules;
+        }
+        else StartPairing();
+    }
+
+    void StartPairing()
+    {
         var name = Environment.MachineName;
         Child child = null;
         child = new Child(Files.Program,
-            "--cert-path \"" + Files.Certificate + "\" pair \"--name=" + name + "\"",
+            "--cert-path \"" + Files.Certificate + "\" pair \"--name=" + name + "\"" + (listening ? " --listen" : ""),
             Encoding.UTF8, NoVariables,
             line => { if (child == pairing) HandlePairing(line); },
             status =>
             {
                 if (child != pairing) return;
-                pairing = null;
+                StopSearch();
                 ShowPage("FindPage");
                 ShowMessage(T("컴퓨터 찾기가 중단되었습니다. 이 창을 닫고 다시 여세요.",
                     "The search has stopped. Close and reopen this window."));
@@ -397,6 +435,8 @@ class SetupWindow
     {
         if (pairing != null) pairing.CloseInput();
         pairing = null;
+        if (pairingRules != null) pairingRules.CloseInput();
+        pairingRules = null;
     }
 
     void Send(string command, object argument)
@@ -473,6 +513,10 @@ class SetupWindow
         var e = new JavaScriptSerializer().Deserialize<Json>(line).First();
         switch (e.Key)
         {
+            case "ready":
+                var address = ((IEnumerable)e.Value).Cast<string>().FirstOrDefault();
+                if (listening && address != null) Text("LocalAddress", T("이 PC 주소  ", "This PC  ") + address);
+                break;
             case "devices":
                 ShowDevices((IEnumerable)e.Value);
                 break;
@@ -498,6 +542,7 @@ class SetupWindow
                 var addresses = string.Join(",", ((IEnumerable)peer["addresses"]).Cast<string>());
                 Install("-PeerAddress '" + addresses + "' -PeerFingerprint '" + peer["fingerprint"]
                     + "' -Position " + peer["position"] + " -PeerName $env:LAN_MOUSE_PEER"
+                    + (listening ? " -Clipboard listen" : " -Clipboard connect")
                     // an installation keeps its setting
                     + (hasFakerInput && !IsInstalled ? " -FakerInput true" : ""),
                     new Json { { "LAN_MOUSE_PEER", peer["name"] } });
@@ -540,6 +585,8 @@ class SetupWindow
         }
         // Without arguments the script only updates the program, but it asks for the other device.
         if (arguments == "") arguments = "-KeepConfiguration";
+        variables = new Json(variables) { { "LAN_MOUSE_SETUP_PATH", Assembly.GetExecutingAssembly().Location } };
+        arguments += " -SetupPath $env:LAN_MOUSE_SETUP_PATH";
         var command = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command \"try { & '" + Files.Script + "' " + arguments
             + " } catch { [Console]::Error.WriteLine('ERROR: ' + $_); exit 1 }\"";
         string error = null;
@@ -560,7 +607,8 @@ class SetupWindow
 
     void Uninstall()
     {
-        var answer = MessageBox.Show(window, T("연결 설정은 남습니다.", "The configuration is kept."),
+        var answer = MessageBox.Show(window, T("연결 설정과 시작 메뉴의 Lan Mouse Setup은 남습니다.",
+            "Your settings and Lan Mouse Setup in the Start menu will be kept."),
             T("Lan Mouse를 제거할까요?", "Remove Lan Mouse?"), MessageBoxButton.OKCancel, MessageBoxImage.None, MessageBoxResult.Cancel);
         if (answer == MessageBoxResult.OK) Install("-Uninstall", NoVariables);
     }
@@ -568,8 +616,11 @@ class SetupWindow
     void ShowSettings()
     {
         StopSearch();
+        listening = false;
+        saved = null;
         Show("Options", false);
-        Show("Update", !File.ReadAllBytes(Files.Program).SequenceEqual(File.ReadAllBytes(Files.Installed)));
+        updateAvailable = !File.ReadAllBytes(Files.Program).SequenceEqual(File.ReadAllBytes(Files.Installed));
+        RefreshApply();
         ShowPage("SettingsPage");
         ShowStatus();
         string output = null;
@@ -597,12 +648,14 @@ class SetupWindow
         peerName = names.Length == 1 ? names[0]
             : devices.SelectMany(d => ((IEnumerable)d["addresses"]).Cast<string>()).FirstOrDefault()
             ?? T("다른 컴퓨터", "the other computer");
-        updating = true;
+        saved = null;
         settingsPicker.Device = peerName;
         if (hasDevice) settingsPicker.Side = (string)devices[0]["position"];
-        Find<CheckBox>("Clipboard").IsChecked = (bool)settings["clipboard"];
+        var role = (string)settings["clipboard_mode"];
+        Find<ComboBox>("Clipboard").SelectedIndex = role == "listen" ? 2 : role == "connect" ? 1 : 0;
         Find<CheckBox>("FakerInput").IsChecked = (bool)settings["fakerinput"];
-        updating = false;
+        saved = settings;
+        RefreshApply();
         Text("SideHint", T("위치를 바꾸면 " + peerName + "에서도 반대쪽으로 바꾸세요.",
             "After a change, select the opposite side on " + peerName + "."));
         Show("SideOptions", devices.Length == 1);
@@ -610,6 +663,38 @@ class SetupWindow
         Show("Options", hasDevice);
         UpdateStatus();
         ShowStatus();
+    }
+
+    string Changes()
+    {
+        if (saved == null || !hasDevice) return "";
+        var arguments = new List<string>();
+        var devices = ((IEnumerable)saved["devices"]).Cast<Json>().ToArray();
+        if (devices.Length == 1 && (string)devices[0]["position"] != settingsPicker.Side)
+            arguments.Add("-Position " + settingsPicker.Side);
+        int index = Find<ComboBox>("Clipboard").SelectedIndex;
+        string mode = index == 2 ? "listen" : index == 1 ? "connect" : null;
+        if (mode != (string)saved["clipboard_mode"]) arguments.Add("-Clipboard " + (mode ?? "false"));
+        bool faker = Find<CheckBox>("FakerInput").IsChecked == true;
+        if (hasFakerInput && faker != (bool)saved["fakerinput"]) arguments.Add("-FakerInput " + (faker ? "true" : "false"));
+        return string.Join(" ", arguments);
+    }
+
+    void RefreshApply()
+    {
+        var apply = Find<Button>("Apply");
+        bool changed = Changes() != "";
+        apply.IsEnabled = changed || updateAvailable;
+        apply.Content = !updateAvailable ? T("적용", "Apply")
+            : changed ? T("업데이트 및 적용", "Update and apply") : T("업데이트", "Update");
+        Show("ConnectOther", !changed);
+        Show("Discard", changed);
+        int index = Find<ComboBox>("Clipboard").SelectedIndex;
+        Text("ClipboardHint", index == 2
+            ? T("다른 PC에서는 ‘다른 컴퓨터에 연결’을 선택하세요.", "On the other PC, select “Connect to other computer”.")
+            : index == 1 ? T("Mac은 공유를 켜고, Windows는 ‘이 PC에서 연결 받기’를 선택하세요.",
+                "Enable sharing on the Mac or select “Accept connections on this PC” on Windows.")
+            : T("마우스와 키보드만 공유합니다.", "Only the mouse and keyboard are shared."));
     }
 
     /// The daemon logs when the other device appears and disappears.

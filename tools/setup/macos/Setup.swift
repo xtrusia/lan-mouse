@@ -36,6 +36,17 @@ struct Settings: Decodable {
     var devices: [Device]
     var names: [String]
     var clipboard: Bool
+
+    func changes(from saved: Settings) -> [String] {
+        var arguments = [String]()
+        if devices.count == 1, let device = devices.first, device.position != saved.devices.first?.position {
+            arguments += ["--position", device.position.rawValue]
+        }
+        if clipboard != saved.clipboard {
+            arguments += ["--clipboard", String(clipboard)]
+        }
+        return arguments
+    }
 }
 
 /// printed by `lan-mouse pair`, every event has one of the keys
@@ -145,6 +156,17 @@ final class Model: ObservableObject {
     @Published var screen = Screen.find
     @Published var message: String?
     @Published var settings: Settings?
+    private var savedSettings: Settings?
+
+    var changes: [String] {
+        guard let settings, let savedSettings else { return [] }
+        return settings.changes(from: savedSettings)
+    }
+
+    func discardChanges() {
+        settings = savedSettings
+    }
+
     @Published var connection = Connection.disconnected
     @Published var updateAvailable = false
 
@@ -321,6 +343,8 @@ final class Model: ObservableObject {
     func showSettings() {
         screen = .settings
         stopFinding()
+        savedSettings = nil
+        settings = nil
         logSize = 0
         updateStatus()
         updateAvailable = !FileManager.default.contentsEqual(
@@ -332,6 +356,7 @@ final class Model: ObservableObject {
             onExit: { [weak self] _ in
                 guard let self else { return }
                 self.settings = try? JSONDecoder().decode(Settings.self, from: Data(output.utf8))
+                self.savedSettings = self.settings
                 if self.settings == nil {
                     self.message = text(
                         "설정 파일을 읽을 수 없습니다.", "The configuration file cannot be read.")
@@ -428,6 +453,10 @@ struct FindView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(text("연결할 컴퓨터", "Connect a computer")).font(.title2.bold())
+            if model.settings?.devices.isEmpty == false {
+                Text(text("새 연결을 확인하면 기존 연결이 교체됩니다.",
+                          "Pairing a new computer replaces the current one."))
+            }
             if model.networkBlocked {
                 Text(
                     text(
@@ -537,25 +566,32 @@ struct PermissionView: View {
             Text(text("손쉬운 사용 권한", "Accessibility permission")).font(.title2.bold())
             Text(
                 text(
-                    "시스템 설정의 손쉬운 사용에서 lan-mouse를 켜세요. 켜면 자동으로 계속합니다.",
-                    "Enable lan-mouse under Accessibility in System Settings. The installation then continues."
+                    "시스템 설정 → 개인정보 보호 및 보안 → 손쉬운 사용에서 lan-mouse를 켜세요.",
+                    "Open System Settings → Privacy & Security → Accessibility and enable lan-mouse."
                 ))
             Text(
                 text(
-                    "이미 켜져 있으면 목록에서 지우고 아래 파일을 다시 추가하세요.",
-                    "If it is already enabled, remove it from the list and add this file again."))
+                    "목록에 없으면 Finder에서 아래 파일을 찾아 권한 목록에 끌어다 놓으세요.",
+                    "If lan-mouse is missing, drag this file from Finder into the list."))
+            Text("~/Library/Application Support/Lan Mouse/lan-mouse")
+                .font(.system(.caption, design: .monospaced))
+                .textSelection(.enabled)
             HStack {
                 Button(text("시스템 설정 열기", "Open System Settings")) {
                     openSettings("Privacy_Accessibility")
                 }
-                Button(text("파일 보기", "Show File")) {
+                Button(text("Finder에서 보기", "Show in Finder")) {
                     NSWorkspace.shared.activateFileViewerSelecting([Files.installed])
                 }
             }
+            Text(text("이전 버전에서 이미 켰는데 계속 대기 중이면 기존 항목을 지우고 위 파일을 다시 추가하세요.",
+                      "If access was enabled for an older version and setup still waits, remove the old entry and add this file again."))
+                .font(.caption).foregroundStyle(.secondary)
             Spacer()
             HStack {
                 ProgressView().controlSize(.small)
-                Text(text("권한을 기다리는 중", "Waiting for the permission")).foregroundStyle(.secondary)
+                Text(text("권한을 허용하면 자동으로 계속합니다.", "Setup continues when access is granted."))
+                    .foregroundStyle(.secondary)
             }
         }
     }
@@ -578,7 +614,6 @@ struct SettingsView: View {
                             set: { side in
                                 guard side != device.position else { return }
                                 model.settings?.devices[0].position = side
-                                model.install(["--position", side.rawValue])
                             })
                     )
                     .frame(maxWidth: .infinity)
@@ -589,25 +624,29 @@ struct SettingsView: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Toggle(
-                    text("클립보드 공유", "Share the clipboard"),
+                    text("클립보드 공유 (텍스트 및 이미지)", "Share clipboard text and images"),
                     isOn: Binding(
                         get: { settings.clipboard },
                         set: { clipboard in
                             model.settings?.clipboard = clipboard
-                            model.install(["--clipboard", String(clipboard)])
                         }))
             }
             Spacer()
             HStack {
                 Button(text("제거…", "Remove…")) { confirmsRemoval = true }
                 Spacer()
-                if model.updateAvailable {
-                    Button(text("업데이트", "Update")) { model.install([]) }
+                if model.changes.isEmpty {
+                    Button(text("다른 컴퓨터 연결", "Change computer")) {
+                        model.message = nil
+                        model.find()
+                    }
+                } else {
+                    Button(text("취소", "Cancel")) { model.discardChanges() }
+                        .keyboardShortcut(.cancelAction)
                 }
-                Button(text("다른 컴퓨터 연결", "Connect Another Computer")) {
-                    model.message = nil
-                    model.find()
-                }
+                Button(applyLabel) { model.install(model.changes) }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(!model.updateAvailable && model.changes.isEmpty)
             }
         }
         .disabled(model.isInstalling)
@@ -619,6 +658,11 @@ struct SettingsView: View {
         } message: {
             Text(text("연결 설정은 남습니다.", "The configuration is kept."))
         }
+    }
+
+    private var applyLabel: String {
+        guard model.updateAvailable else { return text("적용", "Apply") }
+        return model.changes.isEmpty ? text("업데이트", "Update") : text("업데이트 및 적용", "Update and apply")
     }
 
     @ViewBuilder private var status: some View {
@@ -649,7 +693,8 @@ struct SettingsView: View {
                         systemImage: "exclamationmark.triangle.fill"
                     ).font(.headline)
                     Spacer()
-                    Button(text("해결", "Fix")) { model.install([]) }
+                    Button(text("권한 설정", "Allow access")) { model.install([]) }
+                        .disabled(!model.changes.isEmpty)
                 }
             }
         }

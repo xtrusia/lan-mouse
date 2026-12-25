@@ -1,7 +1,7 @@
-//! Pairing of a Mac and a Windows device on the local network.
+//! Pairing of two devices on the local network.
 //!
-//! The Windows device sends beacons and opens the connection, the Mac only
-//! answers, so that Windows needs no firewall rule for pairing. Both devices
+//! By default Windows sends beacons and opens the connection, while a Mac
+//! answers. For two Windows PCs, one listens during setup instead. Both devices
 //! show a code that depends on both certificates. They accept each other after
 //! both users have confirmed that the codes are equal.
 //!
@@ -65,6 +65,10 @@ pub struct PairArgs {
     /// name that the other device shows
     #[arg(long)]
     name: String,
+    /// accept pairing requests from another Windows PC
+    #[cfg_attr(windows, arg(long))]
+    #[cfg_attr(not(windows), arg(skip = true))]
+    listen: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -152,12 +156,18 @@ enum Input {
     Session(SessionEvent),
 }
 
+impl PairArgs {
+    fn role(&self) -> Role {
+        if self.listen {
+            Role::Listen
+        } else {
+            Role::Dial
+        }
+    }
+}
+
 pub fn run(config: &Config, args: PairArgs) -> Result<(), PairingError> {
-    let role = if cfg!(windows) {
-        Role::Dial
-    } else {
-        Role::Listen
-    };
+    let role = args.role();
     let cert = crypto::load_or_generate_key_and_cert(config.cert_path())?;
     let (inputs, receiver) = mpsc::channel();
     let commands = inputs.clone();
@@ -907,8 +917,15 @@ mod tests {
     }
 
     fn devices(port: u16) -> (TestDevice, TestDevice) {
-        let mac = TestDevice::start(Role::Listen, "Mac", port);
-        let windows = TestDevice::start(Role::Dial, "PC", port);
+        let start = |name: &str, listen| {
+            let args = PairArgs {
+                name: name.into(),
+                listen,
+            };
+            TestDevice::start(args.role(), &args.name, port)
+        };
+        let mac = start("Mac", true);
+        let windows = start("PC", false);
         windows.send(r#"{"find":"127.0.0.1"}"#);
         assert_eq!(windows.wait("devices")[0]["id"], mac.id);
         assert_eq!(mac.wait("devices")[0]["name"], "PC");
