@@ -1,3 +1,6 @@
+#[cfg(any(windows, target_os = "macos"))]
+mod shortcuts;
+
 use crate::listen::{LanMouseListener, ListenEvent, ListenerCreationError};
 use futures::StreamExt;
 use input_emulation::{EmulationHandle, InputEmulation, InputEmulationError};
@@ -357,6 +360,8 @@ impl EmulationTask {
         &mut self,
         emulation: &mut InputEmulation,
     ) -> Result<(), InputEmulationError> {
+        #[cfg(any(windows, target_os = "macos"))]
+        let mut chords = HashMap::<EmulationHandle, shortcuts::Shortcuts>::new();
         loop {
             tokio::select! {
                 e = self.request_rx.recv() => match e.expect("channel closed") {
@@ -371,10 +376,20 @@ impl EmulationTask {
                                 handle
                             }
                         };
+                        #[cfg(any(windows, target_os = "macos"))]
+                        if !matches!(event, Event::Pointer(input_event::PointerEvent::Motion { .. })) {
+                            let idle = !emulation.has_pressed_keys(handle);
+                            for output in chords.entry(handle).or_default().translate(event, idle, cfg!(windows)) {
+                                emulation.consume(output, handle).await?;
+                            }
+                            continue;
+                        }
                         emulation.consume(event, handle).await?;
                     },
                     ProxyRequest::Remove(addr) => {
                         if let Some(handle) = self.handles.remove(&addr) {
+                            #[cfg(any(windows, target_os = "macos"))]
+                            chords.remove(&handle);
                             emulation.destroy(handle).await;
                         }
                     }

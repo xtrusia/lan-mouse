@@ -130,7 +130,9 @@ impl MacOSEmulation {
 
     async fn cancel_repeat_task(&mut self) {
         if let Some(task) = self.repeat_task.take() {
-            self.notify_repeat_task.notify_waiters();
+            // Remapped chords can press and release a modifier before
+            // its repeat task first runs. Keep the wakeup for that task.
+            self.notify_repeat_task.notify_one();
             let _ = task.await;
         }
     }
