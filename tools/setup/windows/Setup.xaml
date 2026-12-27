@@ -119,6 +119,7 @@
             <ContentControl x:Name="SettingsPicker" HorizontalAlignment="Center"/>
             <TextBlock x:Name="SideHint" Style="{StaticResource Hint}" Margin="0,8,0,0"/>
           </StackPanel>
+          <CheckBox x:Name="ReceiveOnly" Margin="0,16,0,0" VerticalContentAlignment="Center"/>
           <DockPanel Margin="0,16,0,0">
             <TextBlock x:Name="ClipboardLabel" VerticalAlignment="Center" Margin="0,0,14,0"/>
             <ComboBox x:Name="Clipboard" Padding="6,4"/>

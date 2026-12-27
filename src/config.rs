@@ -58,6 +58,7 @@ struct ConfigToml {
     release_bind: Option<Vec<scancode::Linux>>,
     cert_path: Option<PathBuf>,
     clipboard: Option<ClipboardMode>,
+    receive_only: Option<bool>,
     clients: Option<Vec<TomlClient>>,
     authorized_fingerprints: Option<HashMap<String, String>>,
 }
@@ -602,6 +603,14 @@ impl Config {
         self.config_toml.as_ref().and_then(|c| c.clipboard)
     }
 
+    /// Keep local input on this device, independent of the clipboard role.
+    pub fn receive_only(&self) -> bool {
+        self.config_toml
+            .as_ref()
+            .and_then(|c| c.receive_only)
+            .unwrap_or(false)
+    }
+
     /// release bind for returning control to the host
     pub fn release_bind(&self) -> Vec<scancode::Linux> {
         self.config_toml
@@ -632,6 +641,12 @@ impl Config {
         self.config_toml
             .get_or_insert_with(Default::default)
             .clipboard = clipboard;
+    }
+
+    pub fn set_receive_only(&mut self, enabled: bool) {
+        self.config_toml
+            .get_or_insert_with(Default::default)
+            .receive_only = enabled.then_some(true);
     }
 
     /// set the input-emulation backend, `None` selects it automatically

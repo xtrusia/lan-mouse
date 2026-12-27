@@ -11,6 +11,8 @@ param(
     [string]$Position,
     # On two Windows PCs use listen on one and connect on the other.
     [ValidateSet('true', 'false', 'listen', 'connect')][string]$Clipboard,
+    # keep local mouse and keyboard input on this PC
+    [ValidateSet('true', 'false')][string]$ReceiveOnly,
     # send input through the FakerInput driver
     [ValidateSet('true', 'false')][string]$FakerInput,
     # do not ask for the other device
@@ -158,6 +160,7 @@ if ($Clipboard -in 'listen', 'connect') {
 } elseif ($Clipboard) {
     $options += '--clipboard', $Clipboard.ToLower()
 }
+if ($ReceiveOnly) { $options += '--receive-only', $ReceiveOnly.ToLower() }
 if ($FakerInput) { $options += '--fakerinput', $FakerInput.ToLower() }
 $backup = $null
 if ($options -and (Test-Path -LiteralPath $config)) {

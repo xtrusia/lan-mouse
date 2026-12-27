@@ -239,6 +239,7 @@ class SetupWindow
     string peerName = "";
     bool hasDevice;
     string connection = "";
+    bool incomingConnected;
     long logPosition;
 
     public static string T(string korean, string english)
@@ -276,6 +277,9 @@ class SetupWindow
         Button("Discard", T("취소", "Cancel"), () => ShowOptions(saved));
         Button("ConnectOther", T("다른 컴퓨터 연결", "Change computer"), () => { ShowMessage(null); Search(); });
         settingsPicker.Changed += side => RefreshApply();
+        var receiveOnly = Find<CheckBox>("ReceiveOnly");
+        receiveOnly.Content = T("마우스와 키보드 입력만 받기", "Receive mouse and keyboard input only");
+        receiveOnly.Click += delegate { RefreshApply(); };
         var clipboard = Find<ComboBox>("Clipboard");
         var label = T("클립보드 공유", "Share clipboard");
         Text("ClipboardLabel", label);
@@ -651,6 +655,7 @@ class SetupWindow
         saved = null;
         settingsPicker.Device = peerName;
         if (hasDevice) settingsPicker.Side = (string)devices[0]["position"];
+        Find<CheckBox>("ReceiveOnly").IsChecked = (bool)settings["receive_only"];
         var role = (string)settings["clipboard_mode"];
         Find<ComboBox>("Clipboard").SelectedIndex = role == "listen" ? 2 : role == "connect" ? 1 : 0;
         Find<CheckBox>("FakerInput").IsChecked = (bool)settings["fakerinput"];
@@ -672,6 +677,8 @@ class SetupWindow
         var devices = ((IEnumerable)saved["devices"]).Cast<Json>().ToArray();
         if (devices.Length == 1 && (string)devices[0]["position"] != settingsPicker.Side)
             arguments.Add("-Position " + settingsPicker.Side);
+        bool receiveOnly = Find<CheckBox>("ReceiveOnly").IsChecked == true;
+        if (receiveOnly != (bool)saved["receive_only"]) arguments.Add("-ReceiveOnly " + (receiveOnly ? "true" : "false"));
         int index = Find<ComboBox>("Clipboard").SelectedIndex;
         string mode = index == 2 ? "listen" : index == 1 ? "connect" : null;
         if (mode != (string)saved["clipboard_mode"]) arguments.Add("-Clipboard " + (mode ?? "false"));
@@ -716,6 +723,9 @@ class SetupWindow
                     {
                         if (line.Contains("is reachable")) connection = "connected";
                         else if (line.Contains("is not reachable") || line.Contains("certificate fingerprint:")) connection = "";
+                        if (line.Contains("dtls client connected,")) incomingConnected = true;
+                        else if (line.Contains("dtls client disconnected") || line.Contains("not responding!")
+                            || line.Contains("certificate fingerprint:")) incomingConnected = false;
                     }
                 }
             }
@@ -723,14 +733,16 @@ class SetupWindow
         catch (IOException)
         {
             connection = "";
+            incomingConnected = false;
         }
         ShowStatus();
     }
 
     void ShowStatus()
     {
+        bool connected = saved != null && (bool)saved["receive_only"] ? incomingConnected : connection == "connected";
         Text("Status", !hasDevice ? T("연결된 컴퓨터가 없습니다.", "No computer is connected.")
-            : connection == "connected" ? "✔ " + T(peerName + "에 연결됨", "Connected to " + peerName)
+            : connected ? "✔ " + T(peerName + "에 연결됨", "Connected to " + peerName)
             : T(peerName + "에 연결되지 않음", "Not connected to " + peerName));
     }
 }

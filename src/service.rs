@@ -319,6 +319,12 @@ impl Service {
                     self.update_incoming(addr, pos, fingerprint);
                 }
             }
+            EmulationEvent::Left { addr } => {
+                // Remove the return edge, not the underlying connection.
+                if self.config.receive_only() {
+                    self.remove_incoming(addr);
+                }
+            }
             EmulationEvent::Disconnected { addr } => {
                 if let Some(addr) = self.remove_incoming(addr) {
                     self.notify_frontend(FrontendEvent::IncomingDisconnected(addr));
@@ -531,8 +537,11 @@ impl Service {
 
         /* activate the client */
         if self.client_manager.activate_client(handle) {
-            /* notify capture and frontends */
-            self.capture.create(handle, pos, CaptureType::Default);
+            // Keep the selected peer for clipboard sharing, but never arm an outgoing edge
+            // on a receiver. Incoming sessions install their own EnterOnly edge.
+            if !self.config.receive_only() {
+                self.capture.create(handle, pos, CaptureType::Default);
+            }
             self.broadcast_client(handle);
             log::info!("activated client {handle} ({pos})");
         }

@@ -76,6 +76,12 @@ The configuration is `%LOCALAPPDATA%\lan-mouse\config.toml`, or `C:\ProgramData\
 
 Mouse movement, buttons, scrolling, modifiers and media keys use HID. Up to six ordinary keys can be held at once; F13–F24 and dedicated Hangul/Hanja keys retain the normal Windows input path. Omit the setting or select `windows` to restore the default backend. See [HID behavior and cleanup](DOC.md#windows-hid-input) for details.
 
+### Receive mouse and keyboard input only
+
+On a secondary Windows PC, check **Receive mouse and keyboard input only** in Lan Mouse Setup and choose **Apply**. Leave it unchecked on the computer you control the mouse from. You can also run `install-windows.ps1 -ReceiveOnly true` or set `receive_only = true` at the top of the receiving device's `config.toml`. The default is off.
+
+Move back across the same edge to return control. The pointer on the first computer returns at the height where it left. The secondary PC keeps its own pointer and local mouse movements and keystrokes stay on that PC. Clipboard sharing still works in both directions with its existing settings.
+
 ### Clipboard sharing (macOS and Windows)
 
 This fork can share copied text and images between two Windows PCs or between macOS and Windows. The setup windows enable sharing when you pair. For manual configuration it is off by default. Set one of these top-level options on each device:

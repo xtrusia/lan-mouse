@@ -240,12 +240,11 @@ impl CaptureTask {
             .1
     }
 
-    fn get_type(&self, handle: CaptureHandle) -> CaptureType {
+    fn get_type(&self, handle: CaptureHandle) -> Option<CaptureType> {
         self.captures
             .iter()
             .find(|(h, ..)| *h == handle)
-            .expect("no such capture")
-            .2
+            .map(|&(_, _, t)| t)
     }
 
     async fn run(mut self) {
@@ -366,10 +365,10 @@ impl CaptureTask {
                         }
                     }
                     CaptureRequest::Destroy(h) => {
-                        let capture_type = self.get_type(h);
-                        match capture_type {
-                            CaptureType::Default => self.disarm(capture, h).await?,
-                            CaptureType::EnterOnly => capture.destroy(h).await?,
+                        match self.get_type(h) {
+                            Some(CaptureType::Default) => self.disarm(capture, h).await?,
+                            Some(CaptureType::EnterOnly) => capture.destroy(h).await?,
+                            None => continue, // no outgoing edge in receive-only mode
                         }
                         self.remove_capture(h);
                     }
@@ -412,7 +411,7 @@ impl CaptureTask {
         }
 
         // enter only capture (for incoming connections)
-        if self.get_type(handle) == CaptureType::EnterOnly {
+        if self.get_type(handle) == Some(CaptureType::EnterOnly) {
             // if there is no active outgoing connection at the current capture,
             // we release the capture
             if !self.is_armed_capture_at(self.get_pos(handle)) {

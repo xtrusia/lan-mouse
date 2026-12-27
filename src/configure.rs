@@ -45,6 +45,9 @@ pub struct ConfigureArgs {
     /// enable clipboard sharing in a specific role
     #[arg(long, value_enum, conflicts_with = "clipboard")]
     pub clipboard_mode: Option<ClipboardMode>,
+    /// receive mouse and keyboard input without forwarding local input
+    #[arg(long, value_name = "true|false")]
+    pub receive_only: Option<bool>,
     /// send input through the FakerInput driver
     #[cfg(windows)]
     #[arg(long, value_name = "true|false")]
@@ -76,6 +79,7 @@ struct Summary {
     names: Vec<String>,
     clipboard: bool,
     clipboard_mode: Option<ClipboardMode>,
+    receive_only: bool,
     port: u16,
     #[cfg(windows)]
     fakerinput: bool,
@@ -110,6 +114,7 @@ pub fn run(mut config: Config, args: ConfigureArgs) -> Result<(), ConfigureError
         names: config.authorized_fingerprints().into_values().collect(),
         clipboard: config.clipboard().is_some(),
         clipboard_mode: config.clipboard(),
+        receive_only: config.receive_only(),
         port: config.port(),
         #[cfg(windows)]
         fakerinput: matches!(
@@ -176,6 +181,10 @@ fn apply(config: &mut Config, args: ConfigureArgs) -> Result<bool, ConfigureErro
     }
     if mode != config.clipboard() {
         config.set_clipboard(mode);
+        changed = true;
+    }
+    if let Some(enabled) = args.receive_only {
+        config.set_receive_only(enabled);
         changed = true;
     }
     #[cfg(windows)]
