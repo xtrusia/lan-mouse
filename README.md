@@ -98,7 +98,7 @@ Both devices must list each other's fingerprint in `authorized_fingerprints`, an
 
 #### Two Windows PCs
 
-Open [Lan Mouse Setup](https://github.com/xtrusia/lan-mouse/releases/tag/integrated-0.11.0-6) on both PCs. For a new pair, choose **Accept connections on this PC** on one PC only. On the other PC, select **Connect** next to its name. Compare the six digits, choose the screen position and confirm on both PCs. Setup assigns both clipboard roles automatically.
+Open [Lan Mouse Setup](https://github.com/xtrusia/lan-mouse/releases/tag/integrated-0.11.0-7) on both PCs. For a new pair, choose **Accept connections on this PC** on one PC only. On the other PC, select **Connect** next to its name. Compare the six digits, choose the screen position and confirm on both PCs. Setup assigns both clipboard roles automatically.
 
 If the PCs already share input, keep the pairing. Under **Share clipboard**, select **Accept connections on this PC** on one PC and **Connect to other computer** on the other. Choose **Apply** on each PC where you changed a setting. Either PC can copy and paste.
 
@@ -180,7 +180,7 @@ dnf install lan-mouse
 <details>
     <summary>MacOS and Windows with clipboard sharing (this fork)</summary>
 
-The [prerelease](https://github.com/xtrusia/lan-mouse/releases/tag/integrated-0.11.0-6) has a setup window for Apple Silicon Macs and one for Windows x64. They connect a Mac and a Windows PC or [two Windows PCs](#two-windows-pcs), enable [clipboard sharing](#clipboard-sharing-macos-and-windows) and start Lan Mouse automatically.
+The [prerelease](https://github.com/xtrusia/lan-mouse/releases/tag/integrated-0.11.0-7) has a setup window for Apple Silicon Macs and one for Windows x64. They connect a Mac and a Windows PC or [two Windows PCs](#two-windows-pcs), enable [clipboard sharing](#clipboard-sharing-macos-and-windows) and start Lan Mouse automatically.
 
 1. For a Mac and a Windows PC, unpack `lan-mouse-setup-macos-arm64.zip` and move **Lan Mouse Setup** to Applications. Open the app and run `lan-mouse-setup-windows-x86_64.exe` on Windows. Both are not signed by a registered developer: on the Mac choose "Open Anyway" under System Settings > Privacy & Security, on Windows "More info" and "Run anyway".
 2. Allow local network access when macOS asks. The devices find each other while both windows are open. If they do not, enter the address shown on the Mac in the Windows window.
@@ -201,7 +201,7 @@ The windows use one install script for each system, which also work in a termina
 MacOS:
 ```sh
 mkdir -p ~/Downloads/lan-mouse && cd ~/Downloads/lan-mouse
-url=https://github.com/xtrusia/lan-mouse/releases/download/integrated-0.11.0-6
+url=https://github.com/xtrusia/lan-mouse/releases/download/integrated-0.11.0-7
 curl -fLO $url/lan-mouse-macos-arm64.tar.gz -fLO $url/install-macos.sh
 tar -xzf lan-mouse-macos-arm64.tar.gz
 bash install-macos.sh
@@ -210,7 +210,7 @@ bash install-macos.sh
 Windows, in a PowerShell window opened with "Run as administrator":
 ```powershell
 $ProgressPreference = 'SilentlyContinue'
-$url = 'https://github.com/xtrusia/lan-mouse/releases/download/integrated-0.11.0-6'
+$url = 'https://github.com/xtrusia/lan-mouse/releases/download/integrated-0.11.0-7'
 mkdir -Force "$HOME\Downloads\lan-mouse" | Set-Location
 iwr -UseBasicParsing "$url/lan-mouse-windows-x86_64.zip" -OutFile lan-mouse.zip
 iwr -UseBasicParsing "$url/install-windows.ps1" -OutFile install-windows.ps1
