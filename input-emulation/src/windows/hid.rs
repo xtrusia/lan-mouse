@@ -44,6 +44,10 @@ impl HidInput {
         version[0] = 0x41;
         version[4..8].copy_from_slice(&1u32.to_le_bytes());
         let _ = method.write(&version)?;
+        Self::with_handles(control, method)
+    }
+
+    fn with_handles(control: File, method: File) -> io::Result<Self> {
         let mut mouse = Self {
             control,
             _method: method,
@@ -53,6 +57,11 @@ impl HidInput {
         };
         mouse.release_all()?;
         Ok(mouse)
+    }
+
+    #[cfg(test)]
+    pub(super) fn sink() -> Self {
+        Self::with_handles(File::create("NUL").unwrap(), File::create("NUL").unwrap()).unwrap()
     }
 
     pub(super) fn consume_pointer(&mut self, event: PointerEvent) -> io::Result<()> {
@@ -81,6 +90,10 @@ impl HidInput {
             PointerEvent::AxisDiscrete120 { axis, value } => self.scroll(axis, value)?,
         }
         Ok(())
+    }
+
+    pub(super) fn has_held_keys(&self) -> bool {
+        self.keyboard.modifiers != 0 || !self.keyboard.keys.is_empty()
     }
 
     pub(super) fn consume_keyboard(&mut self, event: KeyboardEvent) -> io::Result<bool> {

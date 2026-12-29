@@ -36,7 +36,7 @@ const DEFAULT_REPEAT_INTERVAL: Duration = Duration::from_millis(32);
 pub(crate) struct WindowsEmulation {
     repeat_task: Option<AbortHandle>,
     hid_input: Option<hid::HidInput>,
-    usb_keyboard: Option<usbip::Keyboard>,
+    usb_keyboard: Option<usbip::ReconnectingKeyboard>,
 }
 
 impl WindowsEmulation {
@@ -48,20 +48,8 @@ impl WindowsEmulation {
         } else {
             None
         };
-        let usb_keyboard = if backend == Backend::WindowsUsbIp {
-            match usbip::Keyboard::attach().await {
-                Ok(keyboard) => {
-                    log::info!("USB/IP keyboard ready");
-                    Some(keyboard)
-                }
-                Err(error) => {
-                    log::warn!("USB/IP unavailable, using FakerInput: {error}");
-                    None
-                }
-            }
-        } else {
-            None
-        };
+        let usb_keyboard =
+            (backend == Backend::WindowsUsbIp).then(usbip::ReconnectingKeyboard::start);
         Ok(Self {
             usb_keyboard,
             repeat_task: None,
@@ -87,16 +75,15 @@ async fn retry_hid(mut send: impl FnMut() -> std::io::Result<bool>) -> std::io::
 impl Emulation for WindowsEmulation {
     async fn consume(&mut self, event: Event, _: EmulationHandle) -> Result<(), EmulationError> {
         if let (Some(usb), Event::Keyboard(key)) = (&mut self.usb_keyboard, event) {
-            match usb.consume(key) {
-                Ok(true) => {
-                    self.kill_repeat_task();
-                    return Ok(());
-                }
-                Ok(false) => {}
-                Err(error) => {
-                    log::warn!("USB/IP disconnected, using FakerInput: {error}");
-                    self.usb_keyboard = None;
-                }
+            // A chord started on FakerInput must also be released there.
+            if !self
+                .hid_input
+                .as_ref()
+                .is_some_and(hid::HidInput::has_held_keys)
+                && usb.consume(key)
+            {
+                self.kill_repeat_task();
+                return Ok(());
             }
         }
         if let Some(input) = &mut self.hid_input {

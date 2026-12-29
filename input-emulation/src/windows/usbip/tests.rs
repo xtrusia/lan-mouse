@@ -1,5 +1,8 @@
 use super::*;
-use crate::{InputEmulation, windows::WindowsEmulation};
+use crate::{
+    Emulation, InputEmulation,
+    windows::{WindowsEmulation, hid::HidInput},
+};
 use input_event::{Event, scancode::Linux};
 
 fn key(key: Linux, state: u8) -> KeyboardEvent {
@@ -84,8 +87,109 @@ async fn rapid_tap_survives_late_poll_and_disconnect_is_reported() {
 }
 
 #[tokio::test]
+async fn stalled_host_drops_the_session_before_the_queue_fills() {
+    let (mut keyboard, mut host) = host().await;
+    keyboard.consume(key(Linux::KeyA, 1)).unwrap();
+    check_report(&mut host, 1, [0, 0, 4, 0, 0, 0, 0, 0]).await;
+    // The socket stays open, but the host never polls for the release.
+    keyboard.consume(key(Linux::KeyA, 0)).unwrap();
+    timeout(Duration::from_secs(5), keyboard.reports.closed())
+        .await
+        .expect("a stalled host must let the reconnect worker take over");
+}
+
+fn mock_client(mut fail_once: bool) -> (ReconnectingKeyboard, mpsc::Receiver<TcpStream>) {
+    let current = Arc::default();
+    let (tx, hosts) = mpsc::channel(1);
+    let task = tokio::spawn(reconnect(Arc::clone(&current), async move || {
+        if std::mem::take(&mut fail_once) {
+            return Err(io::Error::other("not ready"));
+        }
+        let (keyboard, host) = host().await;
+        tx.send(host).await.unwrap();
+        Ok(keyboard)
+    }));
+    (ReconnectingKeyboard { current, task }, hosts)
+}
+
+async fn next_host(hosts: &mut mpsc::Receiver<TcpStream>) -> TcpStream {
+    timeout(Duration::from_secs(5), hosts.recv())
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn retries_startup_and_idle_disconnect_without_splitting_chords() {
+    let (keyboard, mut hosts) = mock_client(true);
+    let mut backend = WindowsEmulation {
+        repeat_task: None,
+        hid_input: Some(HidInput::sink()),
+        usb_keyboard: Some(keyboard),
+    };
+    let ctrl = |state| Event::Keyboard(key(Linux::KeyLeftCtrl, state));
+    let a = |state| Event::Keyboard(key(Linux::KeyA, state));
+    backend.consume(ctrl(1), 42).await.unwrap();
+    let mut first = next_host(&mut hosts).await;
+    backend.consume(a(1), 42).await.unwrap();
+    backend.consume(ctrl(0), 42).await.unwrap();
+    assert!(backend.hid_input.as_ref().unwrap().has_held_keys());
+    backend.consume(a(0), 42).await.unwrap();
+    assert!(!backend.hid_input.as_ref().unwrap().has_held_keys());
+    backend.consume(ctrl(1), 42).await.unwrap();
+    check_report(&mut first, 1, [1, 0, 0, 0, 0, 0, 0, 0]).await;
+    drop(first);
+    // No new input should be needed to attach, and no old Ctrl should be replayed.
+    let mut next = next_host(&mut hosts).await;
+    backend.consume(a(1), 42).await.unwrap();
+    check_report(&mut next, 1, [0, 0, 4, 0, 0, 0, 0, 0]).await;
+    next.write_all(&poll(2)).await.unwrap();
+    backend.terminate().await;
+    check_report(&mut next, 2, [0; 8]).await;
+    assert!(hosts.recv().await.is_none());
+}
+
+#[tokio::test]
+async fn full_queue_falls_back_and_reconnects_without_replaying_keys() {
+    let (mut keyboard, mut hosts) = mock_client(false);
+    let _first = next_host(&mut hosts).await;
+    let reports = keyboard
+        .current
+        .lock()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .reports
+        .clone();
+    for _ in 0..reports.max_capacity() {
+        reports.try_send(Some([0; 8])).unwrap();
+    }
+    assert!(!keyboard.consume(key(Linux::KeyLeftCtrl, 1)));
+    let mut next = next_host(&mut hosts).await;
+    assert!(keyboard.consume(key(Linux::KeySpace, 1)));
+    check_report(&mut next, 1, [0, 0, 44, 0, 0, 0, 0, 0]).await;
+}
+
+#[tokio::test]
+async fn terminating_while_attaching_cancels_the_worker() {
+    let (started, mut ready) = mpsc::channel(1);
+    let current = Arc::default();
+    let task = tokio::spawn(reconnect(Arc::clone(&current), async move || {
+        started.send(()).await.unwrap();
+        std::future::pending().await
+    }));
+    let keyboard = ReconnectingKeyboard { current, task };
+    ready.recv().await.unwrap();
+    timeout(Duration::from_secs(1), keyboard.close())
+        .await
+        .unwrap();
+    assert!(ready.is_closed());
+}
+
+#[tokio::test]
 async fn leaving_screen_releases_keys_without_detaching() {
-    let (keyboard, mut host) = host().await;
+    let (keyboard, mut hosts) = mock_client(false);
+    let mut host = next_host(&mut hosts).await;
     let mut input = InputEmulation {
         emulation: Box::new(WindowsEmulation {
             repeat_task: None,
@@ -159,6 +263,25 @@ async fn wrong_bus_cannot_receive_keys() {
 }
 
 #[test]
+fn keyboard_identifies_itself_to_windows_by_usb_serial() {
+    let mut controls = Controls::default();
+    assert_eq!(DEVICE[16], 1);
+    let mut string = |index, len| {
+        controls
+            .request(&[0x80, 6, index, 3, 9, 4, len, 0])
+            .map(Vec::from)
+    };
+    assert_eq!(string(0, 255).unwrap(), [4, 3, 9, 4]);
+    let serial = string(1, 255).unwrap();
+    assert_eq!(string(1, 2).unwrap(), [serial.len() as u8, 3]);
+    assert_eq!(
+        &serial[2..],
+        b"L\0A\0N\0M\0O\0U\0S\0E\0K\0B\0D\0\x30\0\x31\0"
+    );
+    assert!(string(2, 255).is_none());
+}
+
+#[test]
 fn enumeration_respects_host_lengths_and_stalls_unknown_descriptors() {
     let mut controls = Controls::default();
     let mut get = |kind, size| {
@@ -178,9 +301,12 @@ fn enumeration_respects_host_lengths_and_stalls_unknown_descriptors() {
 #[tokio::test]
 #[ignore = "requires FakerInput installed without the USB/IP client"]
 async fn missing_client_keeps_fakerinput_available() {
-    use crate::{Backend, Emulation};
-    let mut backend = WindowsEmulation::new(Backend::WindowsUsbIp).await.unwrap();
-    assert!(backend.usb_keyboard.is_none());
+    let mut backend = WindowsEmulation::new(crate::Backend::WindowsUsbIp)
+        .await
+        .unwrap();
+    let usb = backend.usb_keyboard.as_ref().unwrap();
+    assert!(usb.current.lock().unwrap().is_none());
+    assert!(!usb.task.is_finished());
     assert!(backend.hid_input.is_some());
     backend.terminate().await;
 }
