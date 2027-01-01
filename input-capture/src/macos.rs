@@ -56,6 +56,7 @@ struct InputCaptureState {
     current_pos: Option<Position>,
     /// position where the cursor was captured
     enter_position: Option<CGPoint>,
+    last_cursor_reset: Instant,
     /// bounds of the input capture area
     bounds: Bounds,
     displays: Vec<edge::Display>,
@@ -82,6 +83,7 @@ impl InputCaptureState {
             active_clients: Lazy::new(HashSet::new),
             current_pos: None,
             enter_position: None,
+            last_cursor_reset: Instant::now(),
             bounds: Bounds::default(),
             displays: vec![],
             next_bounds_check: Instant::now(),
@@ -174,11 +176,25 @@ impl InputCaptureState {
         self.reset_cursor()
     }
 
+    fn should_reset_cursor(&self, event_type: CGEventType, now: Instant) -> bool {
+        // Warping waits for WindowServer. Limit it to roughly one per 60 Hz frame
+        // while still forwarding every motion delta.
+        matches!(
+            event_type,
+            CGEventType::MouseMoved
+                | CGEventType::LeftMouseDragged
+                | CGEventType::RightMouseDragged
+                | CGEventType::OtherMouseDragged
+        ) && now.duration_since(self.last_cursor_reset) >= Duration::from_millis(16)
+    }
+
     /// resets the cursor to the position, where the capture started
     fn reset_cursor(&mut self) -> Result<(), CaptureError> {
         let pos = self.enter_position.expect("capture active");
         log::trace!("Resetting cursor position to: {}, {}", pos.x, pos.y);
-        CGDisplay::warp_mouse_cursor_position(pos).map_err(CaptureError::WarpCursor)
+        let result = CGDisplay::warp_mouse_cursor_position(pos);
+        self.last_cursor_reset = Instant::now();
+        result.map_err(CaptureError::WarpCursor)
     }
 
     fn hide_cursor(&self) -> Result<(), CaptureError> {
@@ -552,14 +568,7 @@ fn create_event_tap<'a>(
                 log::error!("Failed to get events: {e}");
             });
 
-            // Keep (hidden) cursor at the edge of the screen
-            if matches!(
-                event_type,
-                CGEventType::MouseMoved
-                    | CGEventType::LeftMouseDragged
-                    | CGEventType::RightMouseDragged
-                    | CGEventType::OtherMouseDragged
-            ) {
+            if state.should_reset_cursor(event_type, Instant::now()) {
                 state.reset_cursor().unwrap_or_else(|e| log::warn!("{e}"));
             }
         } else if matches!(event_type, CGEventType::MouseMoved) {
@@ -1046,6 +1055,39 @@ mod display_power_tests {
     use super::*;
 
     #[test]
+    fn frequent_motion_and_drags_limit_only_cursor_resets() {
+        let state = InputCaptureState::new().unwrap();
+        let start = state.last_cursor_reset;
+        let event =
+            CGEvent::new(CGEventSource::new(CGEventSourceStateID::Private).unwrap()).unwrap();
+        for kind in [
+            CGEventType::MouseMoved,
+            CGEventType::LeftMouseDragged,
+            CGEventType::RightMouseDragged,
+            CGEventType::OtherMouseDragged,
+        ] {
+            assert!(!state.should_reset_cursor(kind, start + Duration::from_millis(15)));
+            assert!(state.should_reset_cursor(kind, start + Duration::from_millis(16)));
+            event.set_type(kind);
+            event.set_integer_value_field(EventField::MOUSE_EVENT_DELTA_X, 3);
+            event.set_integer_value_field(EventField::MOUSE_EVENT_DELTA_Y, -2);
+            let mut result = Vec::new();
+            get_events(&kind, &event, &mut result, &mut XMods::empty()).unwrap();
+            assert_eq!(
+                result,
+                [CaptureEvent::Input(Event::Pointer(PointerEvent::Motion {
+                    time: 0,
+                    dx: 3.0,
+                    dy: -2.0,
+                }))]
+            );
+        }
+        assert!(
+            !state.should_reset_cursor(CGEventType::ScrollWheel, start + Duration::from_secs(1))
+        );
+    }
+
+    #[test]
     fn missed_layout_change_at_login_does_not_block_left_edge() {
         let mut state = InputCaptureState::new().unwrap();
         state.display_asleep = false;
@@ -1080,6 +1122,7 @@ mod display_power_tests {
             active_clients: Lazy::new(HashSet::new),
             current_pos: Some(Position::Left),
             enter_position: Some(CGPoint::new(0.0, 100.0)),
+            last_cursor_reset: Instant::now(),
             bounds: Bounds::default(),
             displays: vec![],
             next_bounds_check: Instant::now(),
