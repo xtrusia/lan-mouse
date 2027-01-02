@@ -59,6 +59,7 @@ struct ConfigToml {
     cert_path: Option<PathBuf>,
     clipboard: Option<ClipboardMode>,
     receive_only: Option<bool>,
+    macos_f13_as_right_alt: Option<IpAddr>,
     clients: Option<Vec<TomlClient>>,
     authorized_fingerprints: Option<HashMap<String, String>>,
 }
@@ -601,6 +602,12 @@ impl Config {
     /// whether and how to share the clipboard
     pub fn clipboard(&self) -> Option<ClipboardMode> {
         self.config_toml.as_ref().and_then(|c| c.clipboard)
+    }
+
+    pub(crate) fn macos_f13_as_right_alt(&self) -> Option<IpAddr> {
+        self.config_toml
+            .as_ref()
+            .and_then(|c| c.macos_f13_as_right_alt)
     }
 
     /// Keep local input on this device, independent of the clipboard role.

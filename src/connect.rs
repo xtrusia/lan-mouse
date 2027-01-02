@@ -1,4 +1,5 @@
 use crate::client::ClientManager;
+use input_event::{Event, KeyboardEvent, scancode::Linux};
 use lan_mouse_ipc::{ClientHandle, DEFAULT_PORT};
 use lan_mouse_proto::{MAX_EVENT_SIZE, ProtoEvent};
 use local_channel::mpsc::{Receiver, Sender, channel};
@@ -6,7 +7,7 @@ use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
     io,
-    net::SocketAddr,
+    net::{IpAddr, SocketAddr},
     rc::Rc,
     sync::Arc,
     time::Duration,
@@ -110,6 +111,7 @@ impl Connector {
 pub(crate) struct LanMouseConnection {
     connector: Rc<Connector>,
     client_manager: ClientManager,
+    macos_f13_as_right_alt: Option<IpAddr>,
     conns: Rc<Mutex<HashMap<SocketAddr, Arc<dyn Conn + Send + Sync>>>>,
     connecting: Rc<Mutex<HashSet<ClientHandle>>>,
     recv_rx: Receiver<(ClientHandle, ProtoEvent)>,
@@ -118,7 +120,11 @@ pub(crate) struct LanMouseConnection {
 }
 
 impl LanMouseConnection {
-    pub(crate) fn new(cert: Certificate, client_manager: ClientManager) -> Self {
+    pub(crate) fn new(
+        cert: Certificate,
+        client_manager: ClientManager,
+        macos_f13_as_right_alt: Option<IpAddr>,
+    ) -> Self {
         let (recv_tx, recv_rx) = channel();
         let connector = Connector {
             cert,
@@ -127,6 +133,7 @@ impl LanMouseConnection {
         Self {
             connector: Rc::new(connector),
             client_manager,
+            macos_f13_as_right_alt,
             conns: Default::default(),
             connecting: Default::default(),
             recv_rx,
@@ -144,9 +151,10 @@ impl LanMouseConnection {
         event: ProtoEvent,
         handle: ClientHandle,
     ) -> Result<(), LanMouseConnectionError> {
-        let (buf, len): ([u8; MAX_EVENT_SIZE], usize) = event.into();
-        let buf = &buf[..len];
         if let Some(addr) = self.client_manager.active_addr(handle) {
+            let event = map_korean_key(event, addr.ip(), self.macos_f13_as_right_alt);
+            let (buf, len): ([u8; MAX_EVENT_SIZE], usize) = event.into();
+            let buf = &buf[..len];
             let conn = {
                 let conns = self.conns.lock().await;
                 conns.get(&addr).cloned()
@@ -200,6 +208,17 @@ impl LanMouseConnection {
             ));
         }
     }
+}
+
+fn map_korean_key(mut event: ProtoEvent, peer: IpAddr, target: Option<IpAddr>) -> ProtoEvent {
+    // Include synthetic key releases sent when leaving the remote screen.
+    let ProtoEvent::Input(Event::Keyboard(KeyboardEvent::Key { key, .. })) = &mut event else {
+        return event;
+    };
+    if cfg!(target_os = "macos") && *key == Linux::KeyF13 as u32 && target == Some(peer) {
+        *key = Linux::KeyRightalt as u32;
+    }
+    event
 }
 
 async fn connect_to_handle(
@@ -321,4 +340,44 @@ async fn disconnect(
     client_manager.set_active_addr(handle, None);
     let active: Vec<SocketAddr> = conns.lock().await.keys().copied().collect();
     log::info!("active connections: {active:?}");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn f13_translation_is_opt_in_and_peer_specific() {
+        let pc = IpAddr::from([192, 0, 2, 1]);
+        let other = IpAddr::from([192, 0, 2, 2]);
+        for state in [1, 0] {
+            let key = |code: Linux| {
+                Event::Keyboard(KeyboardEvent::Key {
+                    time: 0,
+                    key: code as u32,
+                    state,
+                })
+            };
+            let sent = |code, target| {
+                let event = map_korean_key(ProtoEvent::Input(key(code)), pc, target);
+                let ProtoEvent::Input(input) = event else {
+                    panic!("expected input")
+                };
+                input
+            };
+            let f13 = key(Linux::KeyF13);
+            let alt = key(Linux::KeyRightalt);
+            assert_eq!(sent(Linux::KeyF13, None), f13);
+            assert_eq!(sent(Linux::KeyF13, Some(other)), f13);
+            assert_eq!(sent(Linux::KeyRightalt, Some(pc)), alt);
+            assert_eq!(
+                sent(Linux::KeyRightmeta, Some(pc)),
+                key(Linux::KeyRightmeta)
+            );
+            assert_eq!(
+                sent(Linux::KeyF13, Some(pc)),
+                if cfg!(target_os = "macos") { alt } else { f13 }
+            );
+        }
+    }
 }
